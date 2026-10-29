@@ -14,7 +14,7 @@ function compile(source) {
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr?.toString().trim() || 'Luau compilation failed.');
     const bytes = result.stdout;
-    if (!bytes?.length || bytes[0] < 3 || bytes[0] > 14) throw new Error('Unsupported bytecode version: ' + bytes?.[0]);
+    if (!bytes?.length || bytes[0] !== 14) throw new Error('Unsupported bytecode version: ' + bytes?.[0] + '; this runtime requires pinned Luau bytecode 14.');
     return bytes;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
