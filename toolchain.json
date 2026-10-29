@@ -2,7 +2,7 @@
   "luau": "0.744",
   "darklua": "v0.19.0",
   "fiu": "fa1983d39f11f2b650b871d7a2d4e3b4c3e4ef2b",
-  "runtimeSha256": "eb922f4694eb28c17dbd178bc0258db9d4bce810c8bf405736fea273e26a6e9c",
+  "runtimeSha256": "725ef089d437da7d4a7072dca102906757f6223ea4ce13aa622e2ece1c04fbf8",
   "assets": {
     "luau-macos.zip": {
       "url": "https://github.com/luau-lang/luau/releases/download/0.744/luau-macos.zip",
