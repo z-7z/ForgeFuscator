@@ -2,6 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+const { authorized } = require('./core/api-auth');
 if (!isMainThread) {
   try {
     const { obfuscate } = require('./core/obfuscator');
@@ -29,6 +30,7 @@ if (!isMainThread) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     const host = req.headers.host;
+    if (req.url === '/health' && req.method === 'GET') return json(res, 200, { ok: true, service: 'luau-obfuscator', uptime: process.uptime() });
     if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
       const [name, type] = files[req.url];
       res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
@@ -36,6 +38,7 @@ if (!isMainThread) {
     }
     if (req.url !== '/api/obfuscate' || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
     if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
+    if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
     if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
     if (busy) return json(res, 429, { error: 'An obfuscation is already running.' });
     let size = 0;
