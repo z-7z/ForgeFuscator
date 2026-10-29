@@ -1,5 +1,6 @@
 {
-  "buildCommand": "npm run setup",
+  "installCommand": "npm install",
+  "buildCommand": "npm run vercel-build",
   "functions": {
     "api/obfuscate.js": {
       "runtime": "nodejs22.x",
@@ -8,6 +9,9 @@
         "runtime/**",
         "server/core/**",
         ".tools/**",
+        ".tools/luau-compile",
+        ".tools/luau",
+        ".tools/darklua",
         ".darklua.json",
         "toolchain.json"
       ]
