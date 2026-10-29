@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { obfuscate, signArtifact } = require('../index');
 const { normalizeOptions } = require('../server/core/options');
+const { authorized } = require('../server/core/api-auth');
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -25,10 +26,11 @@ module.exports = function handler(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'POST') return send(res, 405, { error: 'POST required.' });
   if (!originAllowed(req)) return send(res, 403, { error: 'Origin rejected.' });
+  if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
 
   try {
     const raw = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
