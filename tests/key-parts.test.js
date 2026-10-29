@@ -15,11 +15,11 @@ function join(parts) {
   return key;
 }
 
-test('key is split into exactly seven nonempty pieces covering all 32 bytes', () => {
+test('key is split into exactly eight nonempty pieces covering all 32 bytes', () => {
   const key = randomBytes(32);
   const parts = splitKey(key);
-  assert.equal(parts.length, 7);
-  assert.deepEqual(parts.map(part => part.bytes.length).sort(), [4, 4, 4, 5, 5, 5, 5]);
+  assert.equal(parts.length, 8);
+  assert.deepEqual(parts.map(part => part.bytes.length).sort(), [4, 4, 4, 4, 4, 4, 4, 4]);
   assert.deepEqual(parts.flatMap(part => Array.from(part.bytes, (_, i) => part.offset + i)).sort((a, b) => a - b), Array.from({ length: 32 }, (_, i) => i));
   assert.deepEqual(join(parts), key);
 });
@@ -37,7 +37,7 @@ test('generated Luau reconstructs the key before authenticated decryption', () =
   try {
     const key = randomBytes(32);
     const generated = keySource(key, luaStr);
-    assert.equal(generated.declarations.length, 14);
+    assert.equal(generated.declarations.length, 16);
     const file = path.join(folder, 'key.luau');
     fs.writeFileSync(file, generated.declarations.join('\n') + '\n' + generated.assemble + '\nassert(reconstructedKey==' + luaStr(key) + ')\n');
     const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 20000 });

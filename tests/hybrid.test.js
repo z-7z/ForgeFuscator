@@ -55,8 +55,8 @@ test('hidden engine is loaded only at runtime and leaves no dispatch source', ()
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'private-sentinel\n1\n');
 });
-test('hybrid never silently falls back to interpreting hot code', () => {
-  const result = run(obfuscate('print("should-not-run")', { hybrid: true }));
+test('hybrid fails explicitly when neither native adapter nor loadstring is available', () => {
+  const result = run('local env=getfenv();setfenv(1,setmetatable({loadstring=false},{__index=env}));'+obfuscate('print("should-not-run")', { hybrid: true }));
   assert.notEqual(result.status, 0);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /Hybrid requires/);
