@@ -4,8 +4,8 @@ function splitKey(key) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('Expected a 32-byte key.');
   const fragments = [];
   let offset = 0;
-  for (let i = 0; i < 7; i++) {
-    const length = i < 4 ? 5 : 4;
+  for (let i = 0; i < 8; i++) {
+    const length = 4;
     const mask = randomBytes(length);
     const bytes = Buffer.from(key.subarray(offset, offset + length));
     for (let j = 0; j < length; j++) bytes[j] ^= mask[j];

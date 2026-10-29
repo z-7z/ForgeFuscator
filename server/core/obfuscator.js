@@ -8,6 +8,7 @@ const { encrypt, luaStr } = require('./serializer');
 const { keySource } = require('./key-parts');
 const { createSymbols } = require('./symbols');
 const { splitHybrid } = require('./hybrid');
+const { runtimeGuards } = require('./runtime-guards');
 const { root, tool } = require('./tools');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 function obscureFields(source) {
@@ -38,11 +39,11 @@ function obfuscate(source, options) {
   const symbols = createSymbols();
   const decoder = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
   const chunks = [];
-  function seal(bytes) {
-    const envelope = encrypt(bytes);
+  const buildID = randomBytes(16).toString('hex');
+  function seal(bytes, role) {
+    const header = Buffer.from(buildID + ":" + role + ":" + chunks.length + ":" + bytes.length + ":");
+    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes);
     const pieces = keySource(envelope.key, symbols.encode);
-    let checksum = 0;
-    for (const byte of bytes) checksum = (checksum * 31 + byte) % 4294967296;
     const values = ['ciphertext', 'nonce', 'tag'].map(name => symbols.encode(envelope[name]));
     chunks.push(`function()
 ${pieces.declarations.slice(0, 3).join('\n')}
@@ -55,12 +56,17 @@ ${pieces.declarations.slice(10).join('\n')}
 ${pieces.assemble}
 local plaintext=decrypt(ciphertext,reconstructedKey,nonce,tag)
 reconstructedKey=nil
-${config.antiTamper ? `local sum=0 for i=1,#plaintext do sum=(sum*31+string.byte(plaintext,i))%4294967296 end if sum~=${checksum} then error("Integrity check failed",0) end` : ''}
+${config.antiTamper ? `if #plaintext~=${header.length + bytes.length} or string.sub(plaintext,1,${header.length})~=${luaStr(header)} then error("Integrity check failed",0) end
+plaintext=string.sub(plaintext,${header.length + 1})` : ''}
 return plaintext
 end`);
     return chunks.length;
   }
-  const runtime = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8');
+  // Preserve the engine's protected-call cleanup while propagating original errors.
+  const runtime = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').replace(
+    'if K(aB)==false then if ag.allowProxyErrors then c(aB)else aB=a(aB)end end',
+    'if ag.allowProxyErrors then c(aB,0) end if K(aB)==false then aB=a(aB)end'
+  );
   const adapter = `local api=(function() ${runtime} end)()
 return {function()
 local s=api.luau_newsettings()
@@ -69,36 +75,47 @@ s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
 end,api.luau_load}`;
-  const engineSource = transform(config.renameVM ? obscureFields(adapter) : adapter);
+  const needsEngine = !hybrid || hybrid.regions.length > 0;
+  const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
-  const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource)) : null;
-  const payloadID = seal(bytecode);
-  const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region))) : [];
-  const antiHook = config.antiHook ? `local references={string.byte,buffer.readu32,buffer.writeu8,bit32.bxor,bit32.lrotate,pcall,type}
-if debug and debug.info then for _,fn in references do if debug.info(fn,"s")~="[C]" then error("Runtime hook detected",0) end end end
-if string.byte("AZ",2)~=90 or bit32.bxor(85,170)~=255 or bit32.lrotate(1,8)~=256 then error("Runtime check failed",0) end` : '';
+  const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
+  const payloadID = seal(bytecode, "entry-bytecode");
+  const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
+  const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
+  const antiHook = config.antiHook ? runtimeGuards() : '';
+  const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
 if type(loader)~="function" then error("Hidden VM requires source loadstring; use hideVM=false on restricted hosts",0) end
-local factory,message=loader(chunks[${engineID}]())
+local factory,message=loader(takeChunk(${engineID ?? 0}))
+${checkpoint}
 if type(factory)~="function" then error(message or "VM load failed",0) end
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local environment=getfenv()
 local chunks={${chunks.join(',')}}
+local function takeChunk(index)
+${checkpoint}
+local read=chunks[index]
+if type(read)~="function" then error("Invalid envelope state",0) end
+chunks[index]=nil
+local bytes=read()
+${checkpoint}
+return bytes
+end
 local engine,settings
 local function interpret(bytes,env)
 if not engine then
 ${engineFactory}
 settings=engine[1]()
 end
+${checkpoint}
 return engine[2](bytes,env,settings)
 end
 `;
   if (hybrid) {
     body += `local nativeLoader=environment[${luaStr(Buffer.from('__xor_loadbytecode'))}]
-if type(nativeLoader)~="function" then error("Hybrid requires __xor_loadbytecode(bytes, environment) from a trusted Luau host",0) end
 local nativeEnvironment=setmetatable({},{__index=environment,__newindex=environment})
 local sensitive={}
 nativeEnvironment.__xor_bridge=function(index,...)
@@ -106,11 +123,23 @@ local fn=sensitive[index]
 if type(fn)~="function" then error("Invalid sensitive region",0) end
 return fn(...)
 end
-${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(chunks[${id}](),nativeEnvironment)`).join('\n')}
-local entry,message=nativeLoader(chunks[${payloadID}](),nativeEnvironment)
-if type(entry)~="function" then error(message or "Native bytecode load failed",0) end
+${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(takeChunk(${id}),nativeEnvironment)`).join('\n')}
+local entry,message
+${checkpoint}
+if type(nativeLoader)=="function" then
+chunks[${sourceID}]=nil
+entry,message=nativeLoader(takeChunk(${payloadID}),nativeEnvironment)
+else
+chunks[${payloadID}]=nil
+local sourceLoader=environment[${luaStr(Buffer.from('loadstring'))}]
+if type(sourceLoader)~="function" then error("Hybrid requires a native host adapter or source loadstring",0) end
+entry,message=sourceLoader(takeChunk(${sourceID}))
+if type(entry)=="function" then setfenv(entry,nativeEnvironment) end
+end
+if type(entry)~="function" then error(message or "Native code load failed",0) end
+${checkpoint}
 return entry(...)`;
-  } else body += `local entry=interpret(chunks[${payloadID}](),environment)
+  } else body += `local entry=interpret(takeChunk(${payloadID}),environment)
 return entry(...)`;
   // Mask every diagnostic/string literal in the visible bootstrap (the small
   // unmask primitive itself must remain executable). AEAD remains mandatory.
