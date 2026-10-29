@@ -32,8 +32,7 @@ function transform(source) {
 }
 function obfuscate(source, options) {
   const config = require('./options').normalizeOptions(options);
-  // Validate the original program, including directives, without executing it.
-  if (typeof source !== 'string' || !source.trim()) throw new Error('Expected nonempty Luau source.');
+  // Validate without ever executing supplied code.
   const hybrid = config.hybrid ? splitHybrid(source) : null;
   const bytecode = compile(hybrid ? hybrid.native : source);
   const symbols = createSymbols();
@@ -66,22 +65,19 @@ end`);
 return {function()
 local s=api.luau_newsettings()
 s.allowProxyErrors=true
-s.errorHandling=false
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
 end,api.luau_load}`;
-  const needsEngine = !hybrid || hybrid.regions.length > 0;
-  const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : '';
-  const engineID = needsEngine && config.hideVM ? seal(Buffer.from(engineSource)) : null;
+  const engineSource = transform(config.renameVM ? obscureFields(adapter) : adapter);
+  // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
+  const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource)) : null;
   const payloadID = seal(bytecode);
-  // Native source fallback keeps Luau semantics on hosts exposing loadstring but
-  // not a bytecode embedding API. Both representations are authenticated.
-  const nativeSourceID = hybrid ? seal(Buffer.from(hybrid.native, 'utf8')) : null;
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region))) : [];
   const antiHook = config.antiHook ? `local references={string.byte,buffer.readu32,buffer.writeu8,bit32.bxor,bit32.lrotate,pcall,type}
 if debug and debug.info then for _,fn in references do if debug.info(fn,"s")~="[C]" then error("Runtime hook detected",0) end end end
 if string.byte("AZ",2)~=90 or bit32.bxor(85,170)~=255 or bit32.lrotate(1,8)~=256 then error("Runtime check failed",0) end` : '';
+  // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
 if type(loader)~="function" then error("Hidden VM requires source loadstring; use hideVM=false on restricted hosts",0) end
 local factory,message=loader(chunks[${engineID}]())
@@ -91,8 +87,7 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local environment=getfenv()
 local chunks={${chunks.join(',')}}
-`;
-  if (needsEngine) body += `local engine,settings
+local engine,settings
 local function interpret(bytes,env)
 if not engine then
 ${engineFactory}
@@ -103,10 +98,8 @@ end
 `;
   if (hybrid) {
     body += `local nativeLoader=environment[${luaStr(Buffer.from('__xor_loadbytecode'))}]
-local sourceLoader=environment[${luaStr(Buffer.from('loadstring'))}]
-if type(nativeLoader)~="function" and type(sourceLoader)~="function" then error("Hybrid requires source loadstring or __xor_loadbytecode(bytes, environment)",0) end
-`;
-    if (regionIDs.length) body += `local nativeEnvironment=setmetatable({},{__index=environment,__newindex=environment})
+if type(nativeLoader)~="function" then error("Hybrid requires __xor_loadbytecode(bytes, environment) from a trusted Luau host",0) end
+local nativeEnvironment=setmetatable({},{__index=environment,__newindex=environment})
 local sensitive={}
 nativeEnvironment.__xor_bridge=function(index,...)
 local fn=sensitive[index]
@@ -114,19 +107,13 @@ if type(fn)~="function" then error("Invalid sensitive region",0) end
 return fn(...)
 end
 ${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(chunks[${id}](),nativeEnvironment)`).join('\n')}
-`;
-    else body += 'local nativeEnvironment=environment\n';
-    body += `local entry,message
-if type(nativeLoader)=="function" then
-entry,message=nativeLoader(chunks[${payloadID}](),nativeEnvironment)
-else
-entry,message=sourceLoader(chunks[${nativeSourceID}]())
-if type(entry)=="function" then setfenv(entry,nativeEnvironment) end
-end
-if type(entry)~="function" then error(message or "Native load failed",0) end
+local entry,message=nativeLoader(chunks[${payloadID}](),nativeEnvironment)
+if type(entry)~="function" then error(message or "Native bytecode load failed",0) end
 return entry(...)`;
   } else body += `local entry=interpret(chunks[${payloadID}](),environment)
 return entry(...)`;
+  // Mask every diagnostic/string literal in the visible bootstrap (the small
+  // unmask primitive itself must remain executable). AEAD remains mandatory.
   const literals = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g;
   function maskLiterals(text) {
     return text.replace(literals, token => {
@@ -134,7 +121,7 @@ return entry(...)`;
       return ' (' + symbols.encode(Buffer.from(content, 'latin1')) + ') ';
     });
   }
-  const wrapper = `return (function(...)\n${symbols.decoder}\nlocal decrypt=(function() ${maskLiterals(decoder)} end)()\n${maskLiterals(body)}\nend)(...)`;
+  const wrapper = `${symbols.decoder}\nlocal decrypt=(function() ${maskLiterals(decoder)} end)()\n${maskLiterals(body)}`;
   const code = transform(wrapper);
   if (/[\r\n]/.test(code)) throw new Error('Single-line output validation failed.');
   compile(code);
