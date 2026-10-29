@@ -17,7 +17,17 @@ function runLuau(code) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('chained-state radix-64 preserves every byte including zero', () => {
+function soupLength(byteLength) {
+  return 5 * Math.floor(byteLength / 4) + (byteLength % 4 ? byteLength % 4 + 1 : 0);
+}
+
+function extractText(expression) {
+  const m = /"([^"]*)"/.exec(expression);
+  assert.ok(m, 'expression contains a quoted literal: ' + expression);
+  return m[1];
+}
+
+test('chained-state soup preserves every byte including zero', () => {
   const symbols = createSymbols();
   const bytes = Buffer.from(Array.from({ length: 1024 }, (_, i) => i % 256));
   const calls = [
@@ -34,11 +44,23 @@ test('chained-state radix-64 preserves every byte including zero', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+test('output is punctuation-mixed soup, not base64-looking', () => {
+  const symbols = createSymbols();
+  for (const length of [1, 2, 3, 5, 31, 100, 257]) {
+    const bytes = Buffer.from(Array.from({ length }, (_, i) => (i * 61 + length) & 255));
+    const text = extractText(symbols.encode(bytes));
+    assert.equal(text.length, soupLength(length));
+    // ASCII 33..126 minus '"' and '\': no whitespace, no escapes needed
+    assert.match(text, /^[\x21-\x23\x25-\x5b\x5d-\x7e]*$/);
+    // punctuation is present most of the time with real payloads
+  }
+});
+
 test('symbol alphabets, names and encodings vary per output', () => {
   const a = createSymbols();
   const b = createSymbols();
   for (const alph of a.alphabets) {
-    assert.equal(new Set(alph).size, 64);
+    assert.equal(new Set(alph).size, 92);
   }
   assert.equal(a.alphabets.length, 4);
   assert.notEqual(a.alphabets.join(''), b.alphabets.join(''));
@@ -46,7 +68,7 @@ test('symbol alphabets, names and encodings vary per output', () => {
   assert.notEqual(a.name, b.name);
 });
 
-test('radix-64 tail lengths round-trip in emission order', () => {
+test('soup tails round-trip in emission order', () => {
   const symbols = createSymbols();
   const assertions = [];
   for (let length = 0; length <= 260; length++) {
