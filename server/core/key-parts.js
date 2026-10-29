@@ -19,18 +19,21 @@ function splitKey(key) {
   return fragments;
 }
 
-function keySource(key, luaStr) {
+function keySource(key, encode) {
   const fragments = splitKey(key);
-  const names = fragments.map(() => '_k' + randomBytes(8).toString('hex'));
-  const declarations = fragments.map((part, i) => `local ${names[i]}={${part.offset},${luaStr(part.bytes)},${luaStr(part.mask)}}`);
+  const names = fragments.map(() => ['_k' + randomBytes(8).toString('hex'), '_m' + randomBytes(8).toString('hex')]);
+  // Mask shares are not stored in the same declaration as their ciphertext share.
+  const declarations = fragments.map((part, i) => `local ${names[i][0]}={${part.offset},${encode(part.bytes)}}`)
+    .concat(fragments.map((part, i) => `local ${names[i][1]}=${encode(part.mask)}`));
+  for (let i = declarations.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [declarations[i], declarations[j]] = [declarations[j], declarations[i]];
+  }
   const assemble = `local keyBuffer=buffer.create(32)
-for _,part in {${names.join(',')}} do
-for j=1,#part[2] do buffer.writeu8(keyBuffer,part[1]+j-1,bit32.bxor(string.byte(part[2],j),string.byte(part[3],j))) end
-end
+${names.map(([part, mask]) => `for j=1,#${part}[2] do buffer.writeu8(keyBuffer,${part}[1]+j-1,bit32.bxor(string.byte(${part}[2],j),string.byte(${mask},j))) end`).join('\n')}
 local reconstructedKey=buffer.tostring(keyBuffer)
 buffer.fill(keyBuffer,0,0)
-for _,part in {${names.join(',')}} do table.clear(part) end`;
+${names.map(([part, mask]) => `table.clear(${part});${part}=nil;${mask}=nil`).join('\n')}`;
   return { declarations, assemble };
 }
-
 module.exports = { splitKey, keySource };

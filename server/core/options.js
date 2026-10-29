@@ -1,4 +1,4 @@
-const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true });
+const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false });
 function normalizeOptions(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Options must be an object.');
   for (const [key, value] of Object.entries(options)) {
