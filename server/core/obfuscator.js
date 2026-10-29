@@ -4,7 +4,8 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { compile } = require('./compiler');
-const { serializeAll } = require('./serializer');
+const { encrypt, luaStr } = require('./serializer');
+const { keySource } = require('./key-parts');
 const { root, tool } = require('./tools');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 function obscureFields(source) {
@@ -18,7 +19,9 @@ function obscureFields(source) {
 function obfuscate(source, options) {
   const config = require('./options').normalizeOptions(options);
   const bytecode = compile(source);
-  const encoded = serializeAll(bytecode);
+  const envelope = encrypt(bytecode);
+  const encoded = Object.fromEntries(Object.entries(envelope).filter(([name]) => name !== 'key').map(([name, value]) => [name, luaStr(value)]));
+  const pieces = keySource(envelope.key, luaStr);
   const runtime = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8');
   const decoder = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
   let checksum = 0;
@@ -27,9 +30,21 @@ function obfuscate(source, options) {
 if debug and debug.info then for _,fn in references do if debug.info(fn,"s")~="[C]" then error("Runtime hook detected",0) end end end
 if string.byte("AZ",2)~=90 or bit32.bxor(85,170)~=255 or bit32.lrotate(1,8)~=256 then error("Runtime check failed",0) end` : '';
   const antiTamper = config.antiTamper ? `local sum=0 for i=1,#plaintext do sum=(sum*31+string.byte(plaintext,i))%4294967296 end if sum~=${checksum} then error("Integrity check failed",0) end` : '';
-  const wrapper = `${antiHook}
+  const wrapper = `${pieces.declarations[0]}
+${antiHook}
+${pieces.declarations[1]}
 local decrypt=(function() ${decoder} end)()
-local plaintext=decrypt(${encoded.ciphertext},${encoded.key},${encoded.nonce},${encoded.tag})
+${pieces.declarations[2]}
+local encryptedPayload=${encoded.ciphertext}
+${pieces.declarations[3]}
+local payloadNonce=${encoded.nonce}
+${pieces.declarations[4]}
+local payloadTag=${encoded.tag}
+${pieces.declarations[5]}
+${pieces.declarations[6]}
+${pieces.assemble}
+local plaintext=decrypt(encryptedPayload,reconstructedKey,payloadNonce,payloadTag)
+reconstructedKey=nil
 ${antiTamper}
 local engine=(function() ${runtime} end)()
 local settings=engine.luau_newsettings()
