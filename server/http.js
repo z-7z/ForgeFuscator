@@ -5,7 +5,10 @@ const { Worker, isMainThread, parentPort, workerData } = require('node:worker_th
 if (!isMainThread) {
   try {
     const { obfuscate } = require('./core/obfuscator');
-    parentPort.postMessage({ code: obfuscate(workerData.source, workerData.options) });
+    const { signArtifact } = require('./core/signing');
+    const code = obfuscate(workerData.source, workerData.options);
+    const signature = signArtifact(code);
+    parentPort.postMessage(signature ? { code, signature } : { code });
   } catch (error) { parentPort.postMessage({ error: error.message }); }
 } else {
   const port = Number(process.env.PORT || 3000);
@@ -53,7 +56,11 @@ if (!isMainThread) {
       worker.once('message', result => { replied = true; json(res, result.error ? 422 : 200, result); });
       worker.once('error', () => { if (!replied) { replied = true; json(res, 500, { error: 'Obfuscation worker failed.' }); } });
       worker.once('exit', () => { clearTimeout(timer); busy = false; if (!replied) json(res, 504, { error: 'Obfuscation timed out.' }); });
-    } catch (error) { json(res, 400, { error: error.message }); }
+    } catch (error) {
+      const requestId = require('node:crypto').randomUUID();
+      console.error(`[${requestId}] request failed`, error);
+      json(res, 400, { error: process.env.NODE_ENV === 'production' ? `Request failed. Reference: ${requestId}` : error.message });
+    }
   });
   server.requestTimeout = 200000;
   server.listen(port, bindHost, () => console.log(`LuaU editor listening on ${bindHost}:${port}`));
