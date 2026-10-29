@@ -5,16 +5,7 @@
     "api/obfuscate.js": {
       "runtime": "nodejs22.x",
       "maxDuration": 60,
-      "includeFiles": [
-        "runtime/**",
-        "server/core/**",
-        ".tools/**",
-        ".tools/luau-compile",
-        ".tools/luau",
-        ".tools/darklua",
-        ".darklua.json",
-        "toolchain.json"
-      ]
+      "includeFiles": "{runtime/**,server/core/**,.tools/**,.darklua.json,toolchain.json}"
     }
   }
 }
