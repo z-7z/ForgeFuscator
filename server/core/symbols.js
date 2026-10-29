@@ -1,15 +1,19 @@
 const { randomInt } = require('node:crypto');
 
-// DockFuscate symbols layer v3 — private "soup" representation.
-// AEAD provides integrity; this layer only provides load-time secrecy.
+// DockFuscate symbols layer v3.1 — private "soup" representation.
+// AEAD provides integrity; this layer only keeps load-time secrecy.
 //
-// What changed vs v2 (which looked like plain base64):
-//  * The payload is packed 4 bytes -> 5 symbols of a 92-symbol alphabet
-//    (ASCII 33..126 minus '"' and '\'), so every output mixes letters,
-//    digits AND punctuation — no long alphanumeric runs, nothing that
-//    reads as base64. Output is also ~6% smaller than radix-64.
-//  * The 92-symbol alphabet is never shipped: four alphabets are rebuilt
-//    at runtime by an LCG-driven Fisher-Yates shuffle.
+// v3.1 change: the alphabet no longer contains the backtick (` / 0x60),
+// because full_moon (the Luau parser behind Stylua & co.) treats it as the
+// start of an interpolated string and panics on some inputs. 91 symbols
+// still pack 4 bytes into 5 chars (91^5 > 2^32) and the tail math holds.
+//
+// Design:
+//  * Payload is packed 4 bytes -> 5 symbols of a 91-symbol alphabet
+//    (ASCII 33..126 minus '"', '\' and '`'): letters, digits AND punctuation
+//    mixed — nothing that reads as base64.
+//  * The alphabet is never shipped: four alphabets are rebuilt at runtime
+//    by an LCG-driven Fisher-Yates shuffle.
 //  * Order-dependent seeds (hidden chain state): encode() must be called
 //    in the same order the emitted expressions appear in the final file.
 //  * Per-file random slopes; cfg carries alphabet index, slope index and
@@ -23,18 +27,20 @@ const LCG_C = 1013904223;
 const FNV0 = 2166136261 % MASK31; // keep every hash operand below 2^31
 const POOL = (() => {
   const chars = [];
-  for (let i = 33; i <= 126; i++) if (i !== 34 && i !== 92) chars.push(String.fromCharCode(i));
+  for (let i = 33; i <= 126; i++) {
+    if (i !== 34 && i !== 92 && i !== 96) chars.push(String.fromCharCode(i));
+  }
   return chars.join('');
 })();
-// Tail offsets by remaining byte count k=1..3 (r=k+1 symbols, r!=1).
-const TAIL_OFF = [4096, 707788, 48000000];
+// Tail offsets indexed by remaining byte count k=1..3 (emits k+1 symbols).
+const TAIL_OFF = [4096, 100000, 1000000];
 
 function shuffleAlphabets(seed) {
   let s = seed;
   const out = [];
   for (let k = 0; k < 4; k++) {
     const t = POOL.split('');
-    for (let i = 91; i >= 1; i--) {
+    for (let i = 90; i >= 1; i--) {
       s = (s * LCG_A + LCG_C) % MASK31;
       const j = s % (i + 1);
       const q = t[i]; t[i] = t[j]; t[j] = q;
@@ -98,8 +104,8 @@ function createSymbols(options = {}) {
       }
       const digits = [];
       for (let j = 0; j < r; j++) {
-        digits.push(v % 92);
-        v = Math.floor(v / 92);
+        digits.push(v % 91);
+        v = Math.floor(v / 91);
       }
       for (let j = r - 1; j >= 0; j--) text += alphabet[digits[j]];
     }
@@ -149,24 +155,24 @@ function createSymbols(options = {}) {
 
   const decoder = `local ${name}
 do
-local S,T=${S0},table.create(92)
+local S,T=${S0},table.create(91)
 do local n=0
 for i=33,126 do
-if i~=34 and i~=92 then n+=1 T[n]=i end
+if i~=34 and i~=92 and i~=96 then n+=1 T[n]=i end
 end
-if n~=92 then error("Invalid encoded data",0) end
+if n~=91 then error("Invalid encoded data",0) end
 end
 local L=table.create(4)
 for k=1,4 do
-local a=table.create(92)
-for i=1,92 do a[i]=T[i] end
-for i=92,2,-1 do
+local a=table.create(91)
+for i=1,91 do a[i]=T[i] end
+for i=91,2,-1 do
 S=(S*${LCG_A}+${LCG_C})%${MASK31}
 local j=S%i+1
 local q=a[i]a[i]=a[j]a[j]=q
 end
 local l=table.create(127)
-for i=1,92 do l[a[i]]=i-1 end
+for i=1,91 do l[a[i]]=i-1 end
 L[k]=l
 end
 local SP={${slopes.join(',')}}
@@ -196,7 +202,7 @@ if cnt<1 then error("Invalid encoded data",0) end
 for j=0,math.min(4,w-1) do
 local d=l[string.byte(text,i+j)]
 if d==nil then error("Invalid encoded data",0) end
-v=v*92+d
+v=v*91+d
 end
 if w<5 then v-=OFF[cnt] end
 for j=1,cnt do
