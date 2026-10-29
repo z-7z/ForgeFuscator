@@ -1,0 +1,52 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+if (!isMainThread) {
+  try {
+    const { obfuscate } = require('./core/obfuscator');
+    parentPort.postMessage({ code: obfuscate(workerData.source, workerData.options) });
+  } catch (error) { parentPort.postMessage({ error: error.message }); }
+} else {
+  const port = Number(process.env.PORT || 3000);
+  const files = { '/': ['index.html', 'text/html'], '/index.html': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+  let busy = false;
+  function json(res, status, body) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); }
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    const host = req.headers.host;
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return json(res, 403, { error: 'Local requests only.' });
+    if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
+      const [name, type] = files[req.url];
+      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+      return res.end(fs.readFileSync(path.join(__dirname, '../web', name)));
+    }
+    if (req.url !== '/api/obfuscate' || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
+    if (req.headers.origin !== `http://${host}`) return json(res, 403, { error: 'Origin rejected.' });
+    if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
+    if (busy) return json(res, 429, { error: 'An obfuscation is already running.' });
+    let size = 0;
+    const chunks = [];
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 2 * 1024 * 1024) { json(res, 413, { error: 'Web request exceeds 2 MiB.' }); return; }
+        chunks.push(chunk);
+      }
+      const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (typeof input.source !== 'string' || !input.source.trim()) return json(res, 400, { error: 'Enter Luau source first.' });
+      const options = require('./core/options').normalizeOptions(input.options);
+      busy = true;
+      const worker = new Worker(__filename, { workerData: { source: input.source, options } });
+      const timer = setTimeout(() => { worker.terminate(); }, 180000);
+      let replied = false;
+      worker.once('message', result => { replied = true; json(res, result.error ? 422 : 200, result); });
+      worker.once('error', () => { if (!replied) { replied = true; json(res, 500, { error: 'Obfuscation worker failed.' }); } });
+      worker.once('exit', () => { clearTimeout(timer); busy = false; if (!replied) json(res, 504, { error: 'Obfuscation timed out.' }); });
+    } catch (error) { json(res, 400, { error: error.message }); }
+  });
+  server.requestTimeout = 200000;
+  server.listen(port, '127.0.0.1', () => console.log(`LuaU editor: http://127.0.0.1:${port}`));
+}
