@@ -37,7 +37,7 @@ test('generated Luau reconstructs the key before authenticated decryption', () =
   try {
     const key = randomBytes(32);
     const generated = keySource(key, luaStr);
-    assert.equal(generated.declarations.length, 7);
+    assert.equal(generated.declarations.length, 14);
     const file = path.join(folder, 'key.luau');
     fs.writeFileSync(file, generated.declarations.join('\n') + '\n' + generated.assemble + '\nassert(reconstructedKey==' + luaStr(key) + ')\n');
     const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 20000 });
