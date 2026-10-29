@@ -9,22 +9,30 @@ if (!isMainThread) {
   } catch (error) { parentPort.postMessage({ error: error.message }); }
 } else {
   const port = Number(process.env.PORT || 3000);
+  const bindHost = process.env.HOST || '0.0.0.0';
   const files = { '/': ['index.html', 'text/html'], '/index.html': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
   let busy = false;
+  function allowedOrigin(origin, host) {
+    if (!origin) return true;
+    try {
+      const url = new URL(origin);
+      if (process.env.PUBLIC_ORIGIN && origin === process.env.PUBLIC_ORIGIN) return true;
+      return url.host === host && (url.protocol === 'http:' || url.protocol === 'https:');
+    } catch { return false; }
+  }
   function json(res, status, body) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); }
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     const host = req.headers.host;
-    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return json(res, 403, { error: 'Local requests only.' });
     if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
       const [name, type] = files[req.url];
       res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
       return res.end(fs.readFileSync(path.join(__dirname, '../web', name)));
     }
     if (req.url !== '/api/obfuscate' || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
-    if (req.headers.origin !== `http://${host}`) return json(res, 403, { error: 'Origin rejected.' });
+    if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
     if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
     if (busy) return json(res, 429, { error: 'An obfuscation is already running.' });
     let size = 0;
@@ -48,5 +56,5 @@ if (!isMainThread) {
     } catch (error) { json(res, 400, { error: error.message }); }
   });
   server.requestTimeout = 200000;
-  server.listen(port, '127.0.0.1', () => console.log(`LuaU editor: http://127.0.0.1:${port}`));
+  server.listen(port, bindHost, () => console.log(`LuaU editor listening on ${bindHost}:${port}`));
 }
