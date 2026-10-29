@@ -46,6 +46,18 @@ function render() {
 }
 function changed() { revision++; clearOutput(); if (!pending) status('Ready'); render(); }
 function sync() { const pre = highlight.parentElement; pre.scrollTop = source.scrollTop; pre.scrollLeft = source.scrollLeft; lines.scrollTop = source.scrollTop; }
+async function readApiResponse(response) {
+  const contentType = response.headers.get('content-type') || '';
+  const body = await response.text();
+  if (!contentType.includes('application/json')) {
+    if (response.status === 404 || response.status === 405) throw new Error('API unavailable. Run npm start and open http://127.0.0.1:3000.');
+    throw new Error(`Server returned ${response.status || 'an invalid response'}.`);
+  }
+  let result;
+  try { result = JSON.parse(body); } catch { throw new Error('The server returned invalid JSON. Restart npm start and try again.'); }
+  if (!response.ok) throw new Error(result.error || 'Obfuscation failed.');
+  return result;
+}
 source.value = initial;
 source.addEventListener('input', changed);
 source.addEventListener('scroll', sync);
@@ -67,8 +79,7 @@ run.addEventListener('click', async () => {
   try {
     const options = Object.fromEntries(['antiTamper', 'antiHook', 'renameVM'].map(id => [id, document.getElementById(id).checked]));
     const response = await fetch('/api/obfuscate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: source.value, options }), signal: AbortSignal.timeout(190000) });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Obfuscation failed.');
+    const result = await readApiResponse(response);
     if (current !== revision) { status('Source changed. Obfuscate again.'); return; }
     output.value = result.code; copy.disabled = false; download.disabled = false;
     const size = new TextEncoder().encode(result.code).length;
