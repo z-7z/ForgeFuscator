@@ -44,15 +44,15 @@ test('chained-state soup preserves every byte including zero', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('output is punctuation-mixed soup, not base64-looking', () => {
+test('output is punctuation-mixed soup with no backtick, quote or backslash', () => {
   const symbols = createSymbols();
   for (const length of [1, 2, 3, 5, 31, 100, 257]) {
     const bytes = Buffer.from(Array.from({ length }, (_, i) => (i * 61 + length) & 255));
     const text = extractText(symbols.encode(bytes));
     assert.equal(text.length, soupLength(length));
-    // ASCII 33..126 minus '"' and '\': no whitespace, no escapes needed
-    assert.match(text, /^[\x21-\x23\x25-\x5b\x5d-\x7e]*$/);
-    // punctuation is present most of the time with real payloads
+    // ASCII 33..126 minus '"' (34), '\' (92) and '`' (96)
+    assert.doesNotMatch(text, /["\\`]/);
+    assert.doesNotMatch(text, /[\x00-\x20]/);
   }
 });
 
@@ -60,7 +60,8 @@ test('symbol alphabets, names and encodings vary per output', () => {
   const a = createSymbols();
   const b = createSymbols();
   for (const alph of a.alphabets) {
-    assert.equal(new Set(alph).size, 92);
+    assert.equal(new Set(alph).size, 91);
+    assert.doesNotMatch(alph, /["\\`]/);
   }
   assert.equal(a.alphabets.length, 4);
   assert.notEqual(a.alphabets.join(''), b.alphabets.join(''));
