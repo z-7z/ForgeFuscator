@@ -36,23 +36,23 @@ function obfuscate(source, options) {
   // Validate without ever executing supplied code.
   const hybrid = config.hybrid ? splitHybrid(source) : null;
   const bytecode = compile(hybrid ? hybrid.native : source);
-  const symbols = createSymbols();
   const decoder = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
+  const embeddedDecoder = decoder.replace('"LUAU-VM:3"', 'string.char(76,85,65,85,45,86,77,58,51)');
   const chunks = [];
   const buildID = randomBytes(16).toString('hex');
   function seal(bytes, role) {
+    const symbols = createSymbols();
     const header = Buffer.from(buildID + ":" + role + ":" + chunks.length + ":" + bytes.length + ":");
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes);
     const pieces = keySource(envelope.key, symbols.encode);
     const values = ['ciphertext', 'nonce', 'tag'].map(name => symbols.encode(envelope[name]));
     chunks.push(`function()
-${pieces.declarations.slice(0, 3).join('\n')}
+${symbols.decoder}
+local decrypt=(function() ${embeddedDecoder} end)()
+${pieces.declarations.join('\n')}
 local ciphertext=${values[0]}
-${pieces.declarations.slice(3, 7).join('\n')}
 local nonce=${values[1]}
-${pieces.declarations.slice(7, 10).join('\n')}
 local tag=${values[2]}
-${pieces.declarations.slice(10).join('\n')}
 ${pieces.assemble}
 local plaintext=decrypt(ciphertext,reconstructedKey,nonce,tag)
 reconstructedKey=nil
@@ -141,16 +141,10 @@ ${checkpoint}
 return entry(...)`;
   } else body += `local entry=interpret(takeChunk(${payloadID}),environment)
 return entry(...)`;
-  // Mask every diagnostic/string literal in the visible bootstrap (the small
-  // unmask primitive itself must remain executable). AEAD remains mandatory.
-  const literals = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g;
-  function maskLiterals(text) {
-    return text.replace(literals, token => {
-      const content = token.slice(1, -1).replace(/\\(\d{1,3})/g, (_, n) => String.fromCharCode(Number(n))).replace(/\\0/g, '\0');
-      return ' (' + symbols.encode(Buffer.from(content, 'latin1')) + ') ';
-    });
-  }
-  const wrapper = `${symbols.decoder}\nlocal decrypt=(function() ${maskLiterals(decoder)} end)()\n${maskLiterals(body)}`;
+  // Keep generated symbol calls independent from ordinary bootstrap strings.
+  // Re-encoding strings after envelope expressions are emitted would add nested
+  // chain calls whose runtime order differs from the encoding order.
+  const wrapper = body;
   const code = transform(wrapper);
   if (/[\r\n]/.test(code)) throw new Error('Single-line output validation failed.');
   compile(code);

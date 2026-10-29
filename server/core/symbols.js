@@ -99,7 +99,7 @@ function createSymbols(options = {}) {
       } else {
         v = 0;
         for (let j = 0; j < k; j++) v += masked[i + j] * 256 ** j;
-        v += TAIL_OFF[k];
+        v += TAIL_OFF[k - 1];
         r = k + 1;
       }
       const digits = [];
@@ -116,22 +116,7 @@ function createSymbols(options = {}) {
   function emit(text, cfg) {
     const r = randomInt(100);
     const cfgText = r < 25 ? '0x' + cfg.toString(16) : String(cfg);
-    let arg;
-    if (text.length >= 96 && r < 55) {
-      let eq = 2;
-      let close = ']' + '='.repeat(eq) + ']';
-      while (text.includes(close)) {
-        eq += 1;
-        close = ']' + '='.repeat(eq) + ']';
-      }
-      arg = '[' + '='.repeat(eq) + '[' + text + close;
-    } else if (r >= 55 && r < 75 && text.length >= 2) {
-      const cut = 1 + randomInt(text.length - 1);
-      arg = '"' + text.slice(0, cut) + '".."' + text.slice(cut) + '"';
-    } else {
-      arg = '"' + text + '"';
-    }
-    return name + '(' + arg + ',' + cfgText + ')';
+    return name + '("' + text + '",' + cfgText + ')';
   }
 
   // Returns a Luau expression evaluating to the original bytes.

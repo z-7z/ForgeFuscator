@@ -25,10 +25,6 @@ function keySource(key, encode) {
   // Mask shares are not stored in the same declaration as their ciphertext share.
   const declarations = fragments.map((part, i) => `local ${names[i][0]}={${part.offset},${encode(part.bytes)}}`)
     .concat(fragments.map((part, i) => `local ${names[i][1]}=${encode(part.mask)}`));
-  for (let i = declarations.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
-    [declarations[i], declarations[j]] = [declarations[j], declarations[i]];
-  }
   const assemble = `local keyBuffer=buffer.create(32)
 ${names.map(([part, mask]) => `for j=1,#${part}[2] do buffer.writeu8(keyBuffer,${part}[1]+j-1,bit32.bxor(string.byte(${part}[2],j),string.byte(${mask},j))) end`).join('\n')}
 local reconstructedKey=buffer.tostring(keyBuffer)
