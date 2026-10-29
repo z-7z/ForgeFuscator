@@ -1,4 +1,5 @@
-const { obfuscate } = require('../index');
+const { randomUUID } = require('node:crypto');
+const { obfuscate, signArtifact } = require('../index');
 const { normalizeOptions } = require('../server/core/options');
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -35,8 +36,12 @@ module.exports = function handler(req, res) {
     const input = typeof req.body === 'object' && req.body !== null ? req.body : JSON.parse(raw);
     if (typeof input.source !== 'string' || !input.source.trim()) return send(res, 400, { error: 'Enter Luau source first.' });
     const options = normalizeOptions(input.options);
-    return send(res, 200, { code: obfuscate(input.source, options) });
+    const code = obfuscate(input.source, options);
+    const signature = signArtifact(code);
+    return send(res, 200, signature ? { code, signature } : { code });
   } catch (error) {
-    return send(res, 422, { error: error.message || 'Obfuscation failed.' });
+    const requestId = randomUUID();
+    console.error(`[${requestId}] obfuscation failed`, error);
+    return send(res, 422, { error: process.env.NODE_ENV === 'production' ? `Obfuscation failed. Reference: ${requestId}` : (error.message || 'Obfuscation failed.') });
   }
 };
