@@ -22,12 +22,13 @@
 <div class="editor-wrap"><div id="lines" class="line-numbers" aria-hidden="true"></div><div class="code-area"><pre id="highlight" aria-hidden="true"><code></code></pre><textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="LuaU source code" wrap="off"></textarea></div></div>
 <div class="editor-footer"><span><i class="file-dot"></i> Luau 0.744</span><span id="source-stats">0 lines · 0 B</span><span>UTF-8</span></div>
 </section>
-<aside class="settings" aria-label="Protection settings"><div class="section-label"><span>PROTECTION</span><span>01—05</span></div>
+<aside class="settings" aria-label="Protection settings"><div class="section-label"><span>PROTECTION</span><span>01—06</span></div>
 <label class="option"><span class="option-number">01</span><span class="option-copy"><strong>Anti Tamper</strong><small>Bytecode integrity check</small></span><input id="antiTamper" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
 <label class="option"><span class="option-number">02</span><span class="option-copy"><strong>Anti Hook</strong><small>Best-effort runtime checks</small></span><input id="antiHook" type="checkbox"><span class="switch" aria-hidden="true"></span></label>
 <label class="option"><span class="option-number">03</span><span class="option-copy"><strong>VM Field Renaming</strong><small>Randomized internal identifiers</small></span><input id="renameVM" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
 <label class="option"><span class="option-number">04</span><span class="option-copy"><strong>Encrypted VM</strong><small>Requires source loadstring</small></span><input id="hideVM" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
 <label class="option"><span class="option-number">05</span><span class="option-copy"><strong>Hybrid Mode</strong><small>Requires native host adapter</small></span><input id="hybrid" type="checkbox"><span class="switch" aria-hidden="true"></span></label>
+<label class="option"><span class="option-number">06</span><span class="option-copy"><strong>Control Flow</strong><small>Optional source transform</small></span><input id="controlFlow" type="checkbox"><span class="switch" aria-hidden="true"></span></label>
 <div class="pipeline"><div class="section-label">OUTPUT PROFILE</div><dl><div><dt>Cipher</dt><dd>ChaCha20-Poly1305</dd></div><div><dt>Key / nonce</dt><dd>256 / 96 bit</dd></div><div><dt>Key assembly</dt><dd>14 scattered shares</dd></div><div><dt>Tag</dt><dd>128 bit</dd></div><div><dt>Format</dt><dd>Single line</dd></div><div><dt>Comments</dt><dd>Removed</dd></div></dl></div>
 <button id="obfuscate" class="primary-button"><span>Obfuscate</span><span aria-hidden="true">↗</span></button>
 <div id="status" class="status" role="status" aria-live="polite"><i></i><span>Ready</span></div>

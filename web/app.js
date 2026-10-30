@@ -64,7 +64,7 @@ source.addEventListener('scroll', sync);
 source.addEventListener('keydown', event => {
   if (event.key === 'Tab') { event.preventDefault(); source.setRangeText('    ', source.selectionStart, source.selectionEnd, 'end'); changed(); }
 });
-for (const id of ['antiTamper', 'antiHook', 'renameVM', 'hideVM', 'hybrid']) document.getElementById(id).addEventListener('change', changed);
+for (const id of ['antiTamper', 'antiHook', 'renameVM', 'hideVM', 'hybrid', 'controlFlow']) document.getElementById(id).addEventListener('change', changed);
 document.getElementById('reset').addEventListener('click', () => { if (source.value !== initial && !confirm('Replace the current source with the example?')) return; source.value = initial; changed(); });
 document.getElementById('file').addEventListener('change', async event => {
   const file = event.target.files[0];
@@ -77,7 +77,7 @@ run.addEventListener('click', async () => {
   const current = revision;
   pending = true; run.disabled = true; clearOutput(); status('Obfuscating…', 'busy');
   try {
-    const options = Object.fromEntries(['antiTamper', 'antiHook', 'renameVM', 'hideVM', 'hybrid'].map(id => [id, document.getElementById(id).checked]));
+    const options = Object.fromEntries(['antiTamper', 'antiHook', 'renameVM', 'hideVM', 'hybrid', 'controlFlow'].map(id => [id, document.getElementById(id).checked]));
     const response = await fetch('/api/obfuscate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: source.value, options }), signal: AbortSignal.timeout(190000) });
     const result = await readApiResponse(response);
     if (current !== revision) { status('Source changed. Obfuscate again.'); return; }
