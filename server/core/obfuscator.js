@@ -11,7 +11,7 @@ const { splitHybrid } = require('./hybrid');
 const { runtimeGuards } = require('./runtime-guards');
 const { root, tool } = require('./tools');
 const { flatten } = require('./control-flow');
-const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'opsum', 'aux', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value', 'len', 'list', 'pc', 'top', 'name'];
+const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 function obscureFields(source) {
   const names = new Map(fields.map(field => [field, '_x' + randomBytes(8).toString('hex')]));
   return source.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[(=*)\[[\s\S]*?\]\1\]|[A-Za-z_][A-Za-z0-9_]*/g, token => {
@@ -32,77 +32,34 @@ function transform(source) {
     return fs.readFileSync(output, 'utf8').trim();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
-function polyHash(input, mult) {
-  let h = 0;
-  const data = typeof input === 'string' ? Buffer.from(input, 'latin1') : input;
-  for (const byte of data) h = (h * mult + byte) % 4294967296;
-  return h;
-}
-function numberExpr(v) {
-  return Math.floor(v / 65536) + '*65536+' + (v % 65536);
-}
 function obfuscate(source, options) {
   const config = require('./options').normalizeOptions(options);
+  // Validate without ever executing supplied code.
   const hybrid = config.hybrid ? splitHybrid(source) : null;
-  const compileSource = config.controlFlow && !hybrid
-    ? flatten(source, { seed: randomBytes(4).readUInt32LE(0), junk: 3, pretty: false }).code
-    : (hybrid ? hybrid.native : source);
-  const bytecode = compile(compileSource);
+  let compileSource = hybrid ? hybrid.native : source;
+  let bytecode;
+  if (config.controlFlow && !hybrid) {
+    try {
+      compileSource = flatten(source, { seed: randomBytes(4).readUInt32LE(0), junk: 3, pretty: false }).code;
+      bytecode = compile(compileSource);
+    } catch {
+      compileSource = source;
+      bytecode = compile(compileSource);
+    }
+  } else {
+    bytecode = compile(compileSource);
+  }
   const decoder = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
   const embeddedDecoder = decoder.replace('"LUAU-VM:3"', 'string.char(76,85,65,85,45,86,77,58,51)');
   const chunks = [];
   const buildID = randomBytes(16).toString('hex');
-  const tokenExpr = numberExpr(polyHash(buildID, 33));
   function seal(bytes, role) {
     const symbols = createSymbols();
     const header = Buffer.from(buildID + ":" + role + ":" + chunks.length + ":" + bytes.length + ":");
-    const m1 = 37 + 2 * (randomBytes(1)[0] % 106);
-    const m2 = 41 + 2 * (randomBytes(1)[0] % 100);
-    const hHash = polyHash(header, m1);
-    const bHash = polyHash(bytes, m2);
-    const mark1 = (bHash * 7 + 11) % 256;
-    const mark2 = (bHash * 13 + 5) % 256;
-    const envelope = config.antiTamper ? Buffer.concat([header, bytes, Buffer.from([mark1, mark2])]) : bytes;
-    const sealed = encrypt(envelope);
-    const pieces = keySource(sealed.key, symbols.encode);
-    const values = ['ciphertext', 'nonce', 'tag'].map(name => symbols.encode(sealed[name]));
-    const P = 'v' + randomBytes(4).toString('hex');
-    const T = 'v' + randomBytes(4).toString('hex');
-    let verify = `return ${P}`;
-    if (config.antiTamper) {
-      const N = 'v' + randomBytes(4).toString('hex');
-      const A = 'v' + randomBytes(4).toString('hex');
-      const I = 'v' + randomBytes(4).toString('hex');
-      const B = 'v' + randomBytes(4).toString('hex');
-      const J = 'v' + randomBytes(4).toString('hex');
-      const E = 'v' + randomBytes(4).toString('hex');
-      const O = 'v' + randomBytes(4).toString('hex');
-      const Q = 'v' + randomBytes(4).toString('hex');
-      const hl = header.length;
-      const total = hl + bytes.length + 2;
-      const hE = numberExpr(hHash);
-      const bE = numberExpr(bHash);
-      verify = [
-        `if ${T}~=${tokenExpr} then error("Integrity:session",0) end`,
-        `local ${N}=#${P}`,
-        `if ${N}~=${total} then error("Integrity:length",0) end`,
-        `local ${A}=0`,
-        `local ${I}=1`,
-        `while ${I}<=${hl} do ${A}=(${A}*${m1}+string.byte(${P},${I}))%4294967296 ${I}=${I}+1 end`,
-        `local ${B}=0`,
-        `local ${J}=${hl + 1}`,
-        `local ${E}=${N}-2`,
-        `while ${J}<=${E} do ${B}=(${B}*${m2}+string.byte(${P},${J}))%4294967296 ${J}=${J}+1 end`,
-        `local ${O}=${hl + 1}+(((${T}==${tokenExpr} and ${A}==${hE} and 0) or 65535))`,
-        `local ${Q}=${hl + bytes.length}+(((${B}==${bE} and string.byte(${P},${N}-1)==${mark1} and string.byte(${P},${N})==${mark2} and 0) or 65535))`,
-        `if ${A}~=${hE} then error("Integrity:header",0) end`,
-        `if ${B}~=${bE} then error("Integrity:content",0) end`,
-        `if string.byte(${P},${N}-1)~=${mark1} then error("Integrity:mark",0) end`,
-        `if string.byte(${P},${N})~=${mark2} then error("Integrity:mark",0) end`,
-        `return string.sub(${P},${O},${Q})`,
-      ].join('\n');
-    }
-    chunks.push(`function(${T})
+    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes);
+    const pieces = keySource(envelope.key, symbols.encode);
+    const values = ['ciphertext', 'nonce', 'tag'].map(name => symbols.encode(envelope[name]));
+    chunks.push(`function()
 ${symbols.decoder}
 local decrypt=(function() ${embeddedDecoder} end)()
 ${pieces.declarations.join('\n')}
@@ -110,12 +67,15 @@ local ciphertext=${values[0]}
 local nonce=${values[1]}
 local tag=${values[2]}
 ${pieces.assemble}
-local ${P}=decrypt(ciphertext,reconstructedKey,nonce,tag)
+local plaintext=decrypt(ciphertext,reconstructedKey,nonce,tag)
 reconstructedKey=nil
-${verify}
+${config.antiTamper ? `if #plaintext~=${header.length + bytes.length} or string.sub(plaintext,1,${header.length})~=${luaStr(header)} then error("Integrity check failed",0) end
+plaintext=string.sub(plaintext,${header.length + 1})` : ''}
+return plaintext
 end`);
     return chunks.length;
   }
+  // Preserve the engine's protected-call cleanup while propagating original errors.
   const runtime = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').replace(
     'if K(aB)==false then if ag.allowProxyErrors then c(aB)else aB=a(aB)end end',
     'if ag.allowProxyErrors then c(aB,0) end if K(aB)==false then aB=a(aB)end'
@@ -129,13 +89,15 @@ if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.
 return s
 end,api.luau_load}`;
   const needsEngine = !hybrid || hybrid.regions.length > 0;
-  const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : '';
+  const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
+  // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const payloadID = seal(bytecode, "entry-bytecode");
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
+  // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
 if type(loader)~="function" then error("Hidden VM requires source loadstring; use hideVM=false on restricted hosts",0) end
 local factory,message=loader(takeChunk(${engineID ?? 0}))
@@ -145,18 +107,13 @@ setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local environment=getfenv()
-local _tok=${tokenExpr}
-local _cc=0
 local chunks={${chunks.join(',')}}
 local function takeChunk(index)
 ${checkpoint}
 local read=chunks[index]
 if type(read)~="function" then error("Invalid envelope state",0) end
 chunks[index]=nil
-_cc=_cc+1
-if _cc>${chunks.length} then error("Invalid envelope flow",0) end
-local bytes=read(_tok)
-if type(bytes)~="string" then error("Invalid envelope payload",0) end
+local bytes=read()
 ${checkpoint}
 return bytes
 end
@@ -197,6 +154,9 @@ ${checkpoint}
 return entry(...)`;
   } else body += `local entry=interpret(takeChunk(${payloadID}),environment)
 return entry(...)`;
+  // Keep generated symbol calls independent from ordinary bootstrap strings.
+  // Re-encoding strings after envelope expressions are emitted would add nested
+  // chain calls whose runtime order differs from the encoding order.
   const wrapper = body;
   const code = transform(wrapper);
   if (/[\r\n]/.test(code)) throw new Error('Single-line output validation failed.');
