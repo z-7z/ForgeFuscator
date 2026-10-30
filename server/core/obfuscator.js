@@ -85,7 +85,11 @@ function obfuscate(source, options) {
   if (config.controlFlow && !hybrid) {
     let flattened = null;
     try {
-      flattened = flatten(source, { seed: randomBytes(4).readUInt32LE(0), junk: 3, pretty: false }).code;
+      flattened = flatten(source, {
+        seed: randomBytes(4).readUInt32LE(0),
+        junk: 2 + (randomBytes(1)[0] % 4),
+        pretty: false,
+      }).code;
     } catch (err) {
       controlFlowNote = `flatten rejected source: ${err && err.message ? err.message : String(err)}`;
     }
