@@ -159,7 +159,8 @@ if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM lo
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
-local environment=getfenv()
+local host=getfenv()
+local environment=setmetatable({},{__index=host,__newindex=host})
 local chunks={${chunks.join(',')}}
 local function takeChunk(index)
 ${checkpoint}
