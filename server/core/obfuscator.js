@@ -10,6 +10,7 @@ const { createSymbols } = require('./symbols');
 const { splitHybrid } = require('./hybrid');
 const { runtimeGuards } = require('./runtime-guards');
 const { root, tool } = require('./tools');
+const { flatten } = require('./control-flow');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 function obscureFields(source) {
   const names = new Map(fields.map(field => [field, '_x' + randomBytes(8).toString('hex')]));
@@ -35,7 +36,10 @@ function obfuscate(source, options) {
   const config = require('./options').normalizeOptions(options);
   // Validate without ever executing supplied code.
   const hybrid = config.hybrid ? splitHybrid(source) : null;
-  const bytecode = compile(hybrid ? hybrid.native : source);
+  const compileSource = config.controlFlow && !hybrid
+    ? flatten(source, { seed: randomBytes(4).readUInt32LE(0), junk: 3, pretty: false }).code
+    : (hybrid ? hybrid.native : source);
+  const bytecode = compile(compileSource);
   const decoder = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
   const embeddedDecoder = decoder.replace('"LUAU-VM:3"', 'string.char(76,85,65,85,45,86,77,58,51)');
   const chunks = [];
