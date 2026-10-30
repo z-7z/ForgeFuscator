@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { authorized } = require('./core/api-auth');
+const { issueSession, consumeNonce, TTL_MS } = require('./core/session-auth');
+const { executeLuau } = require('./core/backend-execute');
 if (!isMainThread) {
   try {
     const { obfuscate } = require('./core/obfuscator');
@@ -16,6 +18,7 @@ if (!isMainThread) {
   const bindHost = process.env.HOST || '0.0.0.0';
   const files = { '/': ['index.html', 'text/html'], '/index.html': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
   let busy = false;
+  let executeBusy = false;
   function allowedOrigin(origin, host) {
     if (!origin) return true;
     try {
@@ -25,6 +28,16 @@ if (!isMainThread) {
     } catch { return false; }
   }
   function json(res, status, body) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); }
+  async function readJson(req, maxBytes) {
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > maxBytes) throw Object.assign(new Error('Request too large.'), { statusCode: 413 });
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -36,20 +49,36 @@ if (!isMainThread) {
       res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
       return res.end(fs.readFileSync(path.join(__dirname, '../web', name)));
     }
+    if (req.url === '/api/session' && req.method === 'POST') {
+      if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
+      if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
+      try { return json(res, 200, { ...issueSession(), expiresIn: TTL_MS }); }
+      catch { return json(res, 503, { error: 'Session service unavailable.' }); }
+    }
+    if (req.url === '/api/execute' && req.method === 'POST') {
+      if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
+      if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
+      if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
+      if (executeBusy) return json(res, 429, { error: 'An execution is already running.' });
+      try {
+        const input = await readJson(req, 256 * 1024);
+        if (!consumeNonce(req.headers['x-session-token'], input.nonce)) return json(res, 401, { error: 'Invalid or reused session nonce.' });
+        executeBusy = true;
+        const result = await executeLuau(input.source);
+        return json(res, result.ok ? 200 : 422, result);
+      } catch (error) {
+        const requestId = require('node:crypto').randomUUID();
+        console.error(`[${requestId}] execution failed`, error);
+        return json(res, error.statusCode || 422, { error: process.env.NODE_ENV === 'production' ? `Execution failed. Reference: ${requestId}` : error.message });
+      } finally { executeBusy = false; }
+    }
     if (req.url !== '/api/obfuscate' || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
     if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
     if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
     if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
     if (busy) return json(res, 429, { error: 'An obfuscation is already running.' });
-    let size = 0;
-    const chunks = [];
     try {
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > 2 * 1024 * 1024) { json(res, 413, { error: 'Web request exceeds 2 MiB.' }); return; }
-        chunks.push(chunk);
-      }
-      const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const input = await readJson(req, 2 * 1024 * 1024);
       if (typeof input.source !== 'string' || !input.source.trim()) return json(res, 400, { error: 'Enter Luau source first.' });
       const options = require('./core/options').normalizeOptions(input.options);
       busy = true;
@@ -62,7 +91,7 @@ if (!isMainThread) {
     } catch (error) {
       const requestId = require('node:crypto').randomUUID();
       console.error(`[${requestId}] request failed`, error);
-      json(res, 400, { error: process.env.NODE_ENV === 'production' ? `Request failed. Reference: ${requestId}` : error.message });
+      json(res, error.statusCode || 400, { error: process.env.NODE_ENV === 'production' ? `Request failed. Reference: ${requestId}` : error.message });
     }
   });
   server.requestTimeout = 200000;
