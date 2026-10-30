@@ -16,39 +16,11 @@ const KW = new Set([
 
 const STMT_START = new Set(['local', 'return', 'if', 'while', 'for', 'repeat', 'break', 'goto']);
 
-function scanInterp(src, i) {
-  const n = src.length;
-  let j = i + 1;
-  while (j < n) {
-    const c = src[j];
-    if (c === '\\') { j += 2; continue; }
-    if (c === '"' || c === "'") { j++; while (j < n && src[j] !== c) { if (src[j] === '\\') j++; j++; } j++; continue; }
-    if (c === '{') {
-      let d = 0;
-      let k = j;
-      while (k < n) {
-        const c2 = src[k];
-        if (c2 === '\\') { k += 2; continue; }
-        if (c2 === '"' || c2 === "'") { k++; while (k < n && src[k] !== c2) { if (src[k] === '\\') k++; k++; } k++; continue; }
-        if (c2 === '`') { k = scanInterp(src, k); continue; }
-        if (c2 === '{') d++;
-        else if (c2 === '}') { d--; if (d === 0) { k++; break; } }
-        k++;
-      }
-      j = k;
-      continue;
-    }
-    if (c === '`') return j + 1;
-    j++;
-  }
-  return n;
-}
-
 function splitStatements(src) {
   const stmts = [];
   let cur = '';
   let block = 0, paren = 0, expectingDo = false, lastWord = '';
-  let tBreak = false, tGoto = false, tContinue = false;
+  let tBreak = false, tGoto = false;
   const n = src.length;
   let i = 0;
   const push = () => {
@@ -56,9 +28,6 @@ function splitStatements(src) {
     if (t) stmts.push(t);
     cur = '';
   };
-  const isExprPos = () =>
-    lastWord === 'return' || lastWord === '=' || lastWord === ',' ||
-    lastWord === '(' || lastWord === 'or' || lastWord === 'and' || lastWord === 'not';
   while (i < n) {
     const c = src[i];
     if (c === '-' && src[i + 1] === '-') {
@@ -71,13 +40,6 @@ function splitStatements(src) {
         const e = src.indexOf('\n', i);
         i = e < 0 ? n : e;
       }
-      continue;
-    }
-    if (c === '`') {
-      const e = scanInterp(src, i);
-      cur += src.slice(i, e);
-      i = e;
-      lastWord = '';
       continue;
     }
     if (c === '"' || c === "'") {
@@ -98,7 +60,7 @@ function splitStatements(src) {
         lastWord = '';
         continue;
       }
-      paren++; cur += c; i++; lastWord = '('; continue;
+      paren++; cur += c; i++; continue;
     }
     if (/[A-Za-z_]/.test(c)) {
       let j = i;
@@ -113,12 +75,10 @@ function splitStatements(src) {
         if (STMT_START.has(w) && midStatement) push();
         if (w === 'for' || w === 'while') { block++; expectingDo = true; }
         else if (w === 'do') { if (expectingDo) expectingDo = false; else block++; }
-        else if (w === 'function' || w === 'repeat') block++;
-        else if (w === 'if') { if (!isExprPos()) block++; }
+        else if (w === 'function' || w === 'if' || w === 'repeat') block++;
         else if (w === 'end' || w === 'until') block--;
         else if (w === 'break' && block === 0) tBreak = true;
         else if (w === 'goto' && block === 0) tGoto = true;
-        else if (w === 'continue' && block === 0 && paren === 0) tContinue = true;
       }
       cur += w + ' ';
       lastWord = w;
@@ -131,62 +91,31 @@ function splitStatements(src) {
     if ((c === ';' || c === '\n' || c === '\r') && block === 0 && paren === 0) {
       push(); i++; lastWord = ''; continue;
     }
-    cur += c;
-    i++;
+    cur += c; i++;
   }
   push();
   if (block !== 0) throw new Error('controlflow: unbalanced block structure in body');
   if (paren !== 0) throw new Error('controlflow: unbalanced parentheses in body');
-  return { stmts, tBreak, tGoto, tContinue };
-}
-
-function skipType(rest) {
-  let d = 0;
-  let idx = 0;
-  while (idx < rest.length) {
-    const c = rest[idx];
-    if (c === '(' || c === '[' || c === '{' || c === '<') d++;
-    else if (c === ')' || c === ']' || c === '}' || c === '>') d--;
-    else if (d === 0 && (c === ',' || c === '=')) break;
-    idx++;
-  }
-  return rest.slice(idx);
-}
-
-function skipAttribute(rest) {
-  let d = 0;
-  let idx = 0;
-  while (idx < rest.length) {
-    const c = rest[idx];
-    if (c === '<') d++;
-    else if (c === '>') { d--; if (d === 0) { idx++; break; } }
-    idx++;
-  }
-  const attr = rest.slice(1, idx - 1).trim();
-  if (attr === 'close') throw new Error('controlflow: <close> attribute cannot be hoisted');
-  return rest.slice(idx);
+  return { stmts, tBreak, tGoto };
 }
 
 function hoistLocal(stmt) {
-  let m = /^local\s+function\s+([A-Za-z_]\w*)\s*(.*)$/s.exec(stmt);
+  let m = /^local\s+function\s+([A-Za-z_]\w*)\s*(.*)$/.exec(stmt);
   if (m) return { names: [m[1]], code: m[1] + ' = function ' + m[2] };
-  m = /^local\s+([\s\S]*)$/.exec(stmt);
+  m = /^local\s+(.*)$/s.exec(stmt);
   if (!m) return { names: [], code: stmt };
   let rest = m[1];
   const names = [];
+  let idm;
   for (;;) {
-    const idm = /^\s*([A-Za-z_]\w*)/.exec(rest);
+    idm = /^\s*([A-Za-z_]\w*)\s*(,?)/.exec(rest);
     if (!idm) break;
     names.push(idm[1]);
     rest = rest.slice(idm[0].length);
-    const tm = /^\s*:/.exec(rest);
-    if (tm) rest = skipType(rest.slice(tm[0].length));
-    if (/^\s*</.test(rest)) rest = skipAttribute(rest.replace(/^\s+/, ''));
-    const cm = /^\s*,/.exec(rest);
-    if (cm) { rest = rest.slice(cm[0].length); continue; }
-    break;
+    if (idm[2] !== ',') break;
   }
   rest = rest.replace(/^\s+/, '');
+  if (rest.startsWith('<')) throw new Error('controlflow: unsupported local attribute');
   if (rest.startsWith('=')) return { names, code: names.join(', ') + ' ' + rest };
   if (rest === '') return { names, code: null };
   throw new Error('controlflow: unparsable local statement: ' + stmt.slice(0, 60));
@@ -203,9 +132,8 @@ function flatten(bodySrc, opts) {
   const ind2 = pretty ? '\n    ' : ' ';
   const sep = pretty ? '\n    ' : '; ';
 
-  const { stmts, tBreak, tGoto, tContinue } = splitStatements(bodySrc);
+  const { stmts, tBreak, tGoto } = splitStatements(bodySrc);
   if (tBreak) throw new Error('controlflow: top-level break conflicts with the dispatcher loop');
-  if (tContinue) throw new Error('controlflow: top-level continue conflicts with the dispatcher loop');
   if (tGoto) throw new Error('controlflow: top-level goto is not supported');
 
   const hoisted = [];
@@ -215,7 +143,9 @@ function flatten(bodySrc, opts) {
     if (/^local(\s|$)/.test(s)) {
       const h = hoistLocal(s);
       for (const nm of h.names) {
-        if (seen.has(nm)) throw new Error('controlflow: duplicate top-level local: ' + nm);
+        if (seen.has(nm)) {
+          throw new Error('controlflow: duplicate top-level local: ' + nm);
+        }
         seen.add(nm);
         hoisted.push(nm);
       }
