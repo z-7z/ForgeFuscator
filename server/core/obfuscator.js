@@ -73,11 +73,21 @@ function transform(source) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 function controlFlowEligible(source) {
-  if (Buffer.byteLength(source, 'utf8') > 48 * 1024) return false;
+  const bytes = Buffer.byteLength(source, 'utf8');
+  const lines = (source.match(/\n/g) || []).length + 1;
+  const functions = (source.match(/\bfunction\b/g) || []).length;
+  const loops = (source.match(/\b(?:for|while|repeat)\b/g) || []).length;
+  if (bytes > 24 * 1024 || lines > 260 || functions > 24 || loops > 20) return false;
   if (/\b(?:game|workspace|Players|ReplicatedStorage|require|task|coroutine|setmetatable|getmetatable|getfenv|setfenv|loadstring|pcall|xpcall)\b/.test(source)) return false;
   if (/\bfunction\s*<[^>]+>/.test(source) || /\btype\s+[A-Za-z_]/.test(source)) return false;
   if (/:\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*[.(])/.test(source)) return false;
   return true;
+}
+function controlFlowJunk(source) {
+  const bytes = Buffer.byteLength(source, 'utf8');
+  if (bytes <= 8 * 1024) return 2 + (randomBytes(1)[0] % 3);
+  if (bytes <= 16 * 1024) return randomBytes(1)[0] % 2;
+  return 0;
 }
 function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
@@ -94,7 +104,7 @@ function obfuscate(source, options) {
     try {
       flattened = flatten(source, {
         seed: randomBytes(4).readUInt32LE(0),
-        junk: 2 + (randomBytes(1)[0] % 4),
+        junk: controlFlowJunk(source),
         pretty: false,
       }).code;
     } catch (err) {
