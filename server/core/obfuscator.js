@@ -112,28 +112,38 @@ function obfuscate(source, options) {
   }
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
+  const chunkTarget = 5 + (randomBytes(1)[0] % 12);
+  const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
   function seal(bytes, role) {
     const symbols = createSymbols();
-    const header = Buffer.from(buildID + ":" + role + ":" + chunks.length + ":" + bytes.length + ":");
-    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes);
+    const ordinal = usedChunkSlots.size;
+    const header = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
+    const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
+    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, undefined, undefined, aad);
     const pieces = keySource(envelope.key, symbols.encode);
-    const values = ['ciphertext', 'nonce', 'tag'].map(name => symbols.encode(envelope[name]));
-    chunks.push(`function()
+    const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
+    const names = { decrypt: `d_${symbols.name}`, ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
+    const rendered = `function()
 ${symbols.decoder}
-local decrypt=(function() ${embeddedDecoder} end)()
+local ${names.decrypt}=(function() ${embeddedDecoder} end)()
 ${pieces.declarations.join('\n')}
-local ciphertext=${values[0]}
-local nonce=${values[1]}
-local tag=${values[2]}
+local ${names.ciphertext}=${values[0]}
+local ${names.nonce}=${values[1]}
+local ${names.tag}=${values[2]}
+local ${names.aad}=${values[3]}
 ${pieces.assemble}
-local plaintext=decrypt(ciphertext,reconstructedKey,nonce,tag)
+local ${names.plaintext}=${names.decrypt}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})
 reconstructedKey=nil
-${config.antiTamper ? `if #plaintext~=${header.length + bytes.length} or string.sub(plaintext,1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-plaintext=string.sub(plaintext,${header.length + 1})` : ''}
-return plaintext
-end`);
-    return chunks.length;
+${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
+return ${names.plaintext}
+end`;
+    let slot;
+    do slot = 1 + (randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
+    usedChunkSlots.add(slot);
+    chunks[slot - 1] = rendered;
+    return slot;
   }
   // Preserve the engine's protected-call cleanup while propagating original errors.
   const runtime = getVmRuntime();
@@ -154,6 +164,9 @@ end,api.luau_load}`;
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
+  while (chunks.length < chunkTarget) chunks.push('function() return "" end');
+  for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = 'function() return "" end';
+  const chunkTable = chunks.join(',');
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
 if type(loader)~="function" then error("${runtimeError('E17', 'Hidden VM requires source loadstring; use hideVM=false on restricted hosts')}",0) end
@@ -165,7 +178,7 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
-local chunks={${chunks.join(',')}}
+local chunks={${chunkTable}}
 local function takeChunk(index)
 ${checkpoint}
 local read=chunks[index]
