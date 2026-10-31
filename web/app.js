@@ -80,6 +80,11 @@ function newFile(name,content){
   const f={id:S.next++,name,content:content??""};S.files.push(f);openFile(f.id)}
 function download(name,text){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:"text/plain"}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)}
 
+function apiOptions(){
+  const o=S.opts||{};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow};
+}
+
 ta.addEventListener("input",()=>{const f=cur();if(!f)return;f.content=ta.value;dirty.add(f.id);render();drawTabs();persist()});
 ta.addEventListener("scroll",syncScroll);
 ["keyup","click"].forEach(e=>ta.addEventListener(e,updatePos));
@@ -134,14 +139,22 @@ $("#obfOptions").onchange=e=>{S.opts[e.target.dataset.opt]=e.target.checked;pers
 $("#optFormat").value=S.fmt;$("#optFormat").onchange=e=>{S.fmt=e.target.value;persist()};
 $("#optBuild").value=S.build;$("#optBuild").oninput=e=>{S.build=e.target.value;persist()};
 
-function run(){
-  const b=$("#runBtn"),bar=$("#bar"),f=cur();b.className="primary";
+async function run(){
+  const b=$("#runBtn"),bar=$("#bar"),fill=bar.firstElementChild,f=cur();b.className="primary";
   if(!f||!f.content.trim()){b.textContent="Nothing to obfuscate";b.classList.add("err");setTimeout(()=>{b.textContent="Obfuscate";b.className="primary"},1800);return}
-  b.disabled=true;bar.classList.add("on");let p=0;b.textContent="Obfuscating...";
-  const iv=setInterval(()=>{p+=20;bar.firstElementChild.style.width=p+"%";b.textContent="Obfuscating "+p+"%";
-    if(p>=100){clearInterval(iv);b.disabled=false;b.textContent="Done";b.classList.add("ok");
-      outText="-- Preview only: no real obfuscation was applied\n-- build: "+(S.build||"default")+" | format: "+S.fmt+"\n"+f.content;$("#outText").textContent=outText;
-      setTimeout(()=>{b.textContent="Obfuscate";b.className="primary";bar.classList.remove("on");bar.firstElementChild.style.width="0"},1600)}},250)}
+  b.disabled=true;bar.classList.add("on");fill.style.width="18%";b.textContent="Connecting...";
+  try{
+    const response=await fetch("/api/obfuscate",{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({source:f.content,options:apiOptions()})});
+    fill.style.width="72%";b.textContent="Processing...";
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok||typeof data.code!=="string")throw new Error(data.error||"Obfuscation request failed.");
+    outText=data.code;$("#outText").textContent=outText;fill.style.width="100%";b.disabled=false;b.textContent="Done";b.classList.add("ok");toast(data.signature?"Obfuscated and signed":"Obfuscated successfully");
+    setTimeout(()=>{b.textContent="Obfuscate";b.className="primary";bar.classList.remove("on");fill.style.width="0"},1600);
+  }catch(error){
+    b.disabled=false;b.textContent="Failed";b.classList.add("err");bar.classList.remove("on");fill.style.width="0";$("#outText").textContent=error.message||"Obfuscation request failed.";toast(error.message||"Obfuscation failed");
+    setTimeout(()=>{b.textContent="Obfuscate";b.className="primary"},2200);
+  }
+}
 $("#runBtn").onclick=run;
 $("#outCopy").onclick=()=>outText?navigator.clipboard.writeText(outText).then(()=>toast("Copied")):toast("No output");
 $("#outDl").onclick=()=>outText?download((S.build||"output")+".luau",outText):toast("No output");
