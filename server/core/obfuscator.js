@@ -9,6 +9,7 @@ const { keySource } = require('./key-parts');
 const { createSymbols } = require('./symbols');
 const { splitHybrid } = require('./hybrid');
 const { runtimeGuards } = require('./runtime-guards');
+const { policyVersion } = require('./runtime-policy');
 const { root, tool } = require('./tools');
 const { flatten } = require('./control-flow');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
@@ -118,7 +119,7 @@ function obfuscate(source, options) {
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
-    const header = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
+    const header = Buffer.from(buildID + ":" + policyVersion() + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, undefined, undefined, aad);
     const pieces = keySource(envelope.key, symbols.encode);

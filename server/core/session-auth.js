@@ -4,7 +4,7 @@ const sessions = new Map();
 const TTL_MS = 5 * 60 * 1000;
 const MAX_SESSIONS = 1000;
 
-function issueSession() {
+function issueSession(metadata = {}) {
   if (sessions.size >= MAX_SESSIONS) {
     for (const [token, session] of sessions) {
       if (session.expiresAt <= Date.now()) sessions.delete(token);
@@ -12,7 +12,7 @@ function issueSession() {
   }
   if (sessions.size >= MAX_SESSIONS) throw new Error('Session capacity reached.');
   const token = randomBytes(32).toString('base64url');
-  sessions.set(token, { expiresAt: Date.now() + TTL_MS, nonces: new Set() });
+  sessions.set(token, { expiresAt: Date.now() + TTL_MS, nonces: new Set(), metadata: { ...metadata } });
   return { token, expiresAt: sessions.get(token).expiresAt };
 }
 
