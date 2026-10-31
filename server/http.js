@@ -4,7 +4,6 @@ const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { authorized } = require('./core/api-auth');
 const { issueSession, consumeNonce, TTL_MS } = require('./core/session-auth');
-const { checkExecutor, policyVersion } = require('./core/runtime-policy');
 const { executeLuau } = require('./core/backend-execute');
 if (!isMainThread) {
   try {
@@ -53,20 +52,8 @@ if (!isMainThread) {
     if (req.url === '/api/session' && req.method === 'POST') {
       if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
       if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
-      try {
-        const executor = checkExecutor(req.headers['x-executor-name'], req.headers['x-executor-version']);
-        if (!executor.ok) return json(res, 426, { error: 'Client update required.', code: executor.code });
-        return json(res, 200, { ...issueSession({ executor: executor.executor || null, version: executor.version || null, policyVersion: policyVersion() }), expiresIn: TTL_MS, policyVersion: policyVersion() });
-      }
+      try { return json(res, 200, { ...issueSession(), expiresIn: TTL_MS }); }
       catch { return json(res, 503, { error: 'Session service unavailable.' }); }
-    }
-    if (req.url === '/api/policy' && req.method === 'GET') {
-      if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
-      if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
-      try {
-        const executor = checkExecutor(req.headers['x-executor-name'], req.headers['x-executor-version']);
-        return json(res, executor.ok ? 200 : 426, { ok: executor.ok, code: executor.ok ? 'ok' : executor.code, policyVersion: policyVersion() });
-      } catch { return json(res, 503, { error: 'Policy service unavailable.' }); }
     }
     if (req.url === '/api/execute' && req.method === 'POST') {
       if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
