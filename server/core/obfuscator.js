@@ -72,6 +72,13 @@ function transform(source) {
     return fs.readFileSync(output, 'utf8').trim();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
+function controlFlowEligible(source) {
+  if (Buffer.byteLength(source, 'utf8') > 48 * 1024) return false;
+  if (/\b(?:game|workspace|Players|ReplicatedStorage|require|task|coroutine|setmetatable|getmetatable|getfenv|setfenv|loadstring|pcall|xpcall)\b/.test(source)) return false;
+  if (/\bfunction\s*<[^>]+>/.test(source) || /\btype\s+[A-Za-z_]/.test(source)) return false;
+  if (/:\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*[.(])/.test(source)) return false;
+  return true;
+}
 function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
   const sourceBytes = Buffer.byteLength(source, 'utf8');
@@ -82,7 +89,7 @@ function obfuscate(source, options) {
   let compileSource = hybrid ? hybrid.native : source;
   let bytecode;
   let controlFlowNote = null;
-  if (config.controlFlow && !hybrid) {
+  if (config.controlFlow && !hybrid && controlFlowEligible(source)) {
     let flattened = null;
     try {
       flattened = flatten(source, {
@@ -108,6 +115,7 @@ function obfuscate(source, options) {
     }
     if (controlFlowNote !== null && DEBUG_RUNTIME_ERRORS) console.warn(`[obfuscator] controlFlow fallback: ${controlFlowNote}`);
   } else {
+    if (config.controlFlow && !hybrid && DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] controlFlow skipped for compatibility-sensitive Luau source');
     bytecode = compile(compileSource);
   }
   const embeddedDecoder = getAeadDecoder();
