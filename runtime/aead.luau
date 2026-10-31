@@ -1,4 +1,4 @@
-local function decrypt(cipher,key,nonce,tag)
+local function decrypt(cipher,key,nonce,tag,customAad)
 if #key~=32 or #nonce~=12 or #tag~=16 then error("Invalid envelope",0) end
 local bxor,band,rol=bit32.bxor,bit32.band,bit32.lrotate
 local function word(s,i)
@@ -42,7 +42,7 @@ for _,i in {4,8,12,16} do rb[i]=band(rb[i],15) end
 for _,i in {5,9,13} do rb[i]=band(rb[i],252) end
 local r=limbs(string.char(table.unpack(rb)))
 local h=table.create(10,0)
-local aad="LUAU-VM:3"
+local aad=customAad or "LUAU-VM:3"
 local function pad(s) return s..string.rep("\0",(16-#s%16)%16) end
 local lengths=buffer.create(16)
 buffer.writeu32(lengths,0,#aad);buffer.writeu32(lengths,8,#cipher)
