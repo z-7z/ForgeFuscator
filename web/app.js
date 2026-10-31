@@ -12,7 +12,7 @@ const OPTS=[
 ["preserveComments","Preserve Comments","Keeps comments in the output.",0]];
 const SAMPLE=`type User = {\n    name: string,\n    score: number,\n}\n\nlocal function greet<T>(user: User): string\n    return \`Hello {user.name}\`\nend\n\nprint(greet({\n    name = "Odai",\n    score = 100,\n}))\n`;
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
-let S=store.get("luau-ide",null)||{files:[{id:1,name:"main.luau",content:SAMPLE}],open:[1],active:1,next:2,opts:{},fmt:"Single file",build:"",wrap:false,font:13};
+  let S=store.get("luau-ide",null)||{files:[{id:1,name:"main.luau",content:SAMPLE}],open:[1],active:1,next:2,opts:{},fmt:"Single file",build:"",wrap:false,font:13};
 let dirty=new Set(),outText="",ta=$("#ta"),hl=$("#hl"),gut=$("#gutter");
 const cur=()=>S.files.find(f=>f.id===S.active);
 const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -137,7 +137,7 @@ $("#searchResults").onclick=e=>{const li=e.target.closest("li[data-id]");if(li)o
 $("#obfOptions").innerHTML=OPTS.map(([k,l,t,w])=>`<label class="row" title="${t}"><span>${l}${w?"<em>May need a native adapter</em>":""}</span><input type="checkbox" class="sw" data-opt="${k}"${S.opts[k]?" checked":""}></label>`).join("");
 $("#obfOptions").onchange=e=>{S.opts[e.target.dataset.opt]=e.target.checked;persist()};
 $("#optFormat").value=S.fmt;$("#optFormat").onchange=e=>{S.fmt=e.target.value;persist()};
-$("#optBuild").value=S.build;$("#optBuild").oninput=e=>{S.build=e.target.value;persist()};
+  $("#optBuild").value=S.build;$("#optBuild").oninput=e=>{S.build=e.target.value;persist()};
 
 async function run(){
   const b=$("#runBtn"),bar=$("#bar"),fill=bar.firstElementChild,f=cur();b.className="primary";
