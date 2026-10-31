@@ -115,10 +115,11 @@ function obfuscate(source, options) {
   const chunkTarget = 5 + (randomBytes(1)[0] % 12);
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
+  const watermark = randomBytes(12).toString('hex');
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
-    const header = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
+    const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, undefined, undefined, aad);
     const pieces = keySource(envelope.key, symbols.encode);
@@ -137,7 +138,13 @@ local ${names.plaintext}=${names.decrypt}(${names.ciphertext},reconstructedKey,$
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
-return ${names.plaintext}
+local result=${names.plaintext}
+${names.plaintext}=nil
+${names.ciphertext}=nil
+${names.nonce}=nil
+${names.tag}=nil
+${names.aad}=nil
+return result
 end`;
     let slot;
     do slot = 1 + (randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
