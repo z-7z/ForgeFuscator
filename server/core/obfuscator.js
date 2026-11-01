@@ -92,6 +92,29 @@ function controlFlowJunk(source) {
   if (bytes <= 16 * 1024) return randomBytes(1)[0] % 2;
   return 0;
 }
+function deriveVerifierKey(seed) {
+  let state = 0x6d2b79f5;
+  const out = Buffer.alloc(32);
+  for (let i = 0; i < 32; i++) {
+    state = (Math.imul((state ^ seed[i]) >>> 0, 1664525) + 1013904223) >>> 0;
+    out[i] = ((state >>> 24) ^ seed[(i + 7) % 32] ^ i) & 255;
+  }
+  return out;
+}
+function verifierSource(seed) {
+  const values = Array.from(seed, value => String(value)).join(',');
+  return `local function verify()
+local s={${values}}
+local o=table.create(32)
+local a=1831565813
+for i=1,32 do
+a=(bit32.bxor(a,s[i])*1664525+1013904223)%4294967296
+o[i]=bit32.bxor(bit32.rshift(a,24),s[(i+6)%32+1],i-1)
+end
+return string.char(table.unpack(o))
+end
+return verify()`;
+}
 function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
   const sourceBytes = Buffer.byteLength(source, 'utf8');
@@ -140,17 +163,23 @@ function obfuscate(source, options) {
   const decoderName = `d_${createSymbols().name}`;
   const bootstrapKeyName = `k_${createSymbols().name}`;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
+  const verifierSeed = randomBytes(32);
+  const payloadKey = deriveVerifierKey(verifierSeed);
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
     const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
-    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, undefined, undefined, aad);
+    const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
+    const isDerivedPayload = isPayload && internalDecoderReady;
+    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, isDerivedPayload ? payloadKey : undefined, undefined, aad);
     const keyAssembler = role === 'engine' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[4]) or ${bootstrapKeyName})`;
-    const pieces = keySource(envelope.key, symbols.encode, keyAssembler);
+    const pieces = isDerivedPayload ? { declarations: [], assemble: 'local reconstructedKey=derivedPayloadKey' } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || !internalDecoderReady ? decoderName : `((engine and engine[3]) or ${decoderName})`;
+    const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
+if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
 ${symbols.decoder}
 ${pieces.declarations.join('\n')}
@@ -159,7 +188,7 @@ local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}
-local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})
+${decryptCall}
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
@@ -189,6 +218,7 @@ return s
 end,api.luau_load,api.decrypt,api.keyAssemble}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
+  const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const payloadID = seal(bytecode, "entry-bytecode");
@@ -212,6 +242,7 @@ local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
 local ${decoderName}=(function() ${embeddedDecoder} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
+local derivedPayloadKey
 local chunks={${chunkTable}}
 local function takeChunk(index)
 ${checkpoint}
@@ -231,6 +262,9 @@ end
 ${checkpoint}
 return engine[2](bytes,env,settings)
 end
+${needsEngine ? `local verifier=interpret(takeChunk(${verifierID}),environment)
+derivedPayloadKey=verifier()
+verifier=nil` : ''}
 `;
   if (hybrid) {
     body += `local nativeLoader=environment[${luaStr(Buffer.from('__xor_loadbytecode'))}]
