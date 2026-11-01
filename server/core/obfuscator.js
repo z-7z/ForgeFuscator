@@ -22,10 +22,13 @@ let vmRuntimeSource = null;
 let aeadDecoderSource = null;
 function getVmRuntime() {
   if (vmRuntimeSource === null) {
-    vmRuntimeSource = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').replace(
+    const source = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').trimEnd().replace(
       'if K(aB)==false then if ag.allowProxyErrors then c(aB)else aB=a(aB)end end',
       'if ag.allowProxyErrors then c(aB,0) end if K(aB)==false then aB=a(aB)end'
     );
+    const marker = 'return{luau_newsettings=Q,luau_validatesettings=R,luau_deserialize=ac,luau_load=ad,luau_getcoverage=aa}';
+    if (!source.endsWith(marker)) throw new Error('VM export marker not found.');
+    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)()${marker.slice(0, -1)},decrypt=chunkDecrypt}`;
   }
   return vmRuntimeSource;
 }
@@ -135,6 +138,7 @@ function obfuscate(source, options) {
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
   const decoderName = `d_${createSymbols().name}`;
+  const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
@@ -144,6 +148,7 @@ function obfuscate(source, options) {
     const pieces = keySource(envelope.key, symbols.encode);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
+    const decodeExpression = role === 'engine' || !internalDecoderReady ? decoderName : `((engine and engine[3]) or ${decoderName})`;
     const rendered = `function()
 ${symbols.decoder}
 ${pieces.declarations.join('\n')}
@@ -152,7 +157,7 @@ local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}
-local ${names.plaintext}=${decoderName}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})
+local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
@@ -179,8 +184,8 @@ s.allowProxyErrors=true
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
-end,api.luau_load}`;
-  const needsEngine = !hybrid || hybrid.regions.length > 0;
+end,api.luau_load,api.decrypt}`;
+  const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
