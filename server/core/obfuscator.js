@@ -134,6 +134,7 @@ function obfuscate(source, options) {
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
+  const decoderName = `d_${createSymbols().name}`;
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
@@ -142,17 +143,16 @@ function obfuscate(source, options) {
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, undefined, undefined, aad);
     const pieces = keySource(envelope.key, symbols.encode);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
-    const names = { decrypt: `d_${symbols.name}`, ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
+    const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const rendered = `function()
 ${symbols.decoder}
-local ${names.decrypt}=(function() ${embeddedDecoder} end)()
 ${pieces.declarations.join('\n')}
 local ${names.ciphertext}=${values[0]}
 local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}
-local ${names.plaintext}=${names.decrypt}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})
+local ${names.plaintext}=${decoderName}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
@@ -203,6 +203,7 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
+local ${decoderName}=(function() ${embeddedDecoder} end)()
 local chunks={${chunkTable}}
 local function takeChunk(index)
 ${checkpoint}
