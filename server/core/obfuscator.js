@@ -28,7 +28,7 @@ function getVmRuntime() {
     );
     const marker = 'return{luau_newsettings=Q,luau_validatesettings=R,luau_deserialize=ac,luau_load=ad,luau_getcoverage=aa}';
     if (!source.endsWith(marker)) throw new Error('VM export marker not found.');
-    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)()${marker.slice(0, -1)},decrypt=chunkDecrypt}`;
+    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble}`;
   }
   return vmRuntimeSource;
 }
@@ -138,6 +138,7 @@ function obfuscate(source, options) {
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
   const decoderName = `d_${createSymbols().name}`;
+  const bootstrapKeyName = `k_${createSymbols().name}`;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   function seal(bytes, role) {
     const symbols = createSymbols();
@@ -145,7 +146,8 @@ function obfuscate(source, options) {
     const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, undefined, undefined, aad);
-    const pieces = keySource(envelope.key, symbols.encode);
+    const keyAssembler = role === 'engine' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[4]) or ${bootstrapKeyName})`;
+    const pieces = keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || !internalDecoderReady ? decoderName : `((engine and engine[3]) or ${decoderName})`;
@@ -184,7 +186,7 @@ s.allowProxyErrors=true
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
-end,api.luau_load,api.decrypt}`;
+end,api.luau_load,api.decrypt,api.keyAssemble}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
@@ -209,6 +211,7 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
 local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
 local ${decoderName}=(function() ${embeddedDecoder} end)()
+local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local chunks={${chunkTable}}
 local function takeChunk(index)
 ${checkpoint}
