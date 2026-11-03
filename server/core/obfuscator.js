@@ -92,28 +92,34 @@ function controlFlowJunk(source) {
   if (bytes <= 16 * 1024) return randomBytes(1)[0] % 2;
   return 0;
 }
-function deriveVerifierKey(seed) {
-  let state = 0x6d2b79f5;
+function deriveVerifierKey(seed, rotation) {
+  let n = 91;
+  const a = Buffer.alloc(32);
+  const b = Buffer.alloc(32);
   const out = Buffer.alloc(32);
   for (let i = 0; i < 32; i++) {
-    state = (Math.imul((state ^ seed[i]) >>> 0, 1664525) + 1013904223) >>> 0;
-    out[i] = ((state >>> 24) ^ seed[(i + 7) % 32] ^ i) & 255;
+    n = (n + seed[i] + i * 17) % 256;
+    a[i] = (n ^ seed[(i + 7 + rotation) % 32] ^ i) & 255;
+  }
+  n = 173;
+  for (let i = 0; i < 32; i++) {
+    n = (n + a[(i + 11 + rotation) % 32] + seed[(i + 13 + rotation) % 32] + i * 23) % 256;
+    b[i] = (n ^ a[i] ^ seed[(i + 13 + rotation) % 32]) & 255;
+  }
+  n = 227;
+  for (let i = 0; i < 32; i++) {
+    n = (n + b[(i + 5 + rotation) % 32] + a[(i + 3 + rotation) % 32] + i * 31) % 256;
+    out[i] = (n ^ b[i] ^ a[(i + 3 + rotation) % 32]) & 255;
   }
   return out;
 }
-function verifierSource(seed) {
+function verifierSource(seed, rotation) {
   const values = Array.from(seed, value => String(value)).join(',');
-  return `local function verify()
-local s={${values}}
-local o=table.create(32)
-local a=1831565813
-for i=1,32 do
-a=(bit32.bxor(a,s[i])*1664525+1013904223)%4294967296
-o[i]=bit32.bxor(bit32.rshift(a,24),s[(i+6)%32+1],i-1)
-end
-return string.char(table.unpack(o))
-end
-return verify()`;
+  return `local s={${values}}local r=${rotation}
+local function a(x)local o=table.create(32)local n=91 for i=1,32 do n=(n+x[i]+(i-1)*17)%256 o[i]=bit32.bxor(n,x[(i+6+r)%32+1],i-1)end return o end
+local function b(x)local o=table.create(32)local n=173 for i=1,32 do n=(n+x[(i+10+r)%32+1]+s[(i+12+r)%32+1]+(i-1)*23)%256 o[i]=bit32.bxor(n,x[i],s[(i+12+r)%32+1])end return o end
+local function c(x)local o=table.create(32)local n=227 local q=a(s)for i=1,32 do n=(n+x[(i+4+r)%32+1]+q[(i+2+r)%32+1]+(i-1)*31)%256 o[i]=bit32.bxor(n,x[i],q[(i+2+r)%32+1])end return o end
+local x=c(b(a(s)))local o=table.create(32)for i=1,32 do o[i]=x[i]end return string.char(table.unpack(o))`;
 }
 function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
@@ -164,7 +170,23 @@ function obfuscate(source, options) {
   const bootstrapKeyName = `k_${createSymbols().name}`;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   const verifierSeed = randomBytes(32);
-  const payloadKey = deriveVerifierKey(verifierSeed);
+  const verifierRotation = randomBytes(1)[0] % 32;
+  const payloadKey = deriveVerifierKey(verifierSeed, verifierRotation);
+  const layout = [1, 2, 3, 4, 5, 6, 7, 8];
+  for (let i = layout.length - 1; i > 0; i--) {
+    const j = randomBytes(1)[0] % (i + 1);
+    [layout[i], layout[j]] = [layout[j], layout[i]];
+  }
+  const slots = {
+    settings: layout[0],
+    load: layout[1],
+    decrypt: layout[2],
+    assemble: layout[3],
+    decoyA: layout[4],
+    decoyB: layout[5],
+    decoyC: layout[6],
+    reserved: layout[7],
+  };
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
@@ -173,11 +195,11 @@ function obfuscate(source, options) {
     const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
     const isDerivedPayload = isPayload && internalDecoderReady;
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, isDerivedPayload ? payloadKey : undefined, undefined, aad);
-    const keyAssembler = role === 'engine' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[4]) or ${bootstrapKeyName})`;
+    const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
     const pieces = isDerivedPayload ? { declarations: [], assemble: 'local reconstructedKey=derivedPayloadKey' } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
-    const decodeExpression = role === 'engine' || !internalDecoderReady ? decoderName : `((engine and engine[3]) or ${decoderName})`;
+    const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
     const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
 if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
@@ -209,16 +231,16 @@ end`;
   // Preserve the engine's protected-call cleanup while propagating original errors.
   const runtime = getVmRuntime();
   const adapter = `local api=(function() ${runtime} end)()
-return {function()
+return {[${slots.settings}]=function()
 local s=api.luau_newsettings()
 s.allowProxyErrors=true
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
-end,api.luau_load,api.decrypt,api.keyAssemble}`;
+end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=function()return nil end}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
-  const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed)), 'verifier') : null;
+  const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const payloadID = seal(bytecode, "entry-bytecode");
@@ -257,10 +279,10 @@ local engine,settings
 local function interpret(bytes,env)
 if not engine then
 ${engineFactory}
-settings=engine[1]()
+settings=engine[${slots.settings}]()
 end
 ${checkpoint}
-return engine[2](bytes,env,settings)
+return engine[${slots.load}](bytes,env,settings)
 end
 ${needsEngine ? `local verifier=interpret(takeChunk(${verifierID}),environment)
 derivedPayloadKey=verifier()
