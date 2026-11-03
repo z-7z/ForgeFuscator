@@ -172,6 +172,21 @@ function obfuscate(source, options) {
   const verifierSeed = randomBytes(32);
   const verifierRotation = randomBytes(1)[0] % 32;
   const payloadKey = deriveVerifierKey(verifierSeed, verifierRotation);
+  const layout = [1, 2, 3, 4, 5, 6, 7, 8];
+  for (let i = layout.length - 1; i > 0; i--) {
+    const j = randomBytes(1)[0] % (i + 1);
+    [layout[i], layout[j]] = [layout[j], layout[i]];
+  }
+  const slots = {
+    settings: layout[0],
+    load: layout[1],
+    decrypt: layout[2],
+    assemble: layout[3],
+    decoyA: layout[4],
+    decoyB: layout[5],
+    decoyC: layout[6],
+    reserved: layout[7],
+  };
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
@@ -180,11 +195,11 @@ function obfuscate(source, options) {
     const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
     const isDerivedPayload = isPayload && internalDecoderReady;
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, isDerivedPayload ? payloadKey : undefined, undefined, aad);
-    const keyAssembler = role === 'engine' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[4]) or ${bootstrapKeyName})`;
+    const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
     const pieces = isDerivedPayload ? { declarations: [], assemble: 'local reconstructedKey=derivedPayloadKey' } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
-    const decodeExpression = role === 'engine' || !internalDecoderReady ? decoderName : `((engine and engine[3]) or ${decoderName})`;
+    const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
     const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
 if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
@@ -216,13 +231,13 @@ end`;
   // Preserve the engine's protected-call cleanup while propagating original errors.
   const runtime = getVmRuntime();
   const adapter = `local api=(function() ${runtime} end)()
-return {function()
+return {[${slots.settings}]=function()
 local s=api.luau_newsettings()
 s.allowProxyErrors=true
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
-end,api.luau_load,api.decrypt,api.keyAssemble}`;
+end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=function()return nil end}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
@@ -264,10 +279,10 @@ local engine,settings
 local function interpret(bytes,env)
 if not engine then
 ${engineFactory}
-settings=engine[1]()
+settings=engine[${slots.settings}]()
 end
 ${checkpoint}
-return engine[2](bytes,env,settings)
+return engine[${slots.load}](bytes,env,settings)
 end
 ${needsEngine ? `local verifier=interpret(takeChunk(${verifierID}),environment)
 derivedPayloadKey=verifier()
