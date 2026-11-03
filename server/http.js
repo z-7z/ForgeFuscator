@@ -5,6 +5,8 @@ const { Worker, isMainThread, parentPort, workerData } = require('node:worker_th
 const { authorized } = require('./core/api-auth');
 const { issueSession, consumeNonce, TTL_MS } = require('./core/session-auth');
 const { executeLuau } = require('./core/backend-execute');
+const { allow } = require('./core/rate-limit');
+const { issueLease } = require('./core/lease');
 if (!isMainThread) {
   try {
     const { obfuscate } = require('./core/obfuscator');
@@ -55,6 +57,14 @@ if (!isMainThread) {
       try { return json(res, 200, { ...issueSession(), expiresIn: TTL_MS }); }
       catch { return json(res, 503, { error: 'Session service unavailable.' }); }
     }
+    if (req.url === '/api/lease' && req.method === 'POST') {
+      if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
+      if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
+      if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
+      if (!allow(req)) return json(res, 429, { error: 'Rate limit exceeded.' });
+      try { const input=await readJson(req,16*1024); return json(res,200,issueLease(input)); }
+      catch(error){ return json(res,400,{error:process.env.NODE_ENV==='production'?'Lease request rejected.':error.message}); }
+    }
     if (req.url === '/api/execute' && req.method === 'POST') {
       if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
       if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
@@ -76,6 +86,7 @@ if (!isMainThread) {
     if (!allowedOrigin(req.headers.origin, host)) return json(res, 403, { error: 'Origin rejected.' });
     if (!authorized(req)) return json(res, 401, { error: 'Unauthorized.' });
     if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'JSON required.' });
+    if (!allow(req)) return json(res, 429, { error: 'Rate limit exceeded.' });
     if (busy) return json(res, 429, { error: 'An obfuscation is already running.' });
     try {
       const input = await readJson(req, 2 * 1024 * 1024);

@@ -11,7 +11,9 @@ Start Command: npm start
 
 ```text
 NODE_ENV=production
-OBFUSCATOR_API_KEY=ضع-مفتاحًا عشوائيًا قويًا
+OBFUSCATOR_API_KEY=ضع-مفتاحًا-عشوائيًا-قويًا
+PUBLIC_ORIGIN=https://cdn.zeox.xyz
+OBFUSCATOR_RATE_LIMIT=30
 ```
 
 المسارات:
@@ -19,6 +21,7 @@ OBFUSCATOR_API_KEY=ضع-مفتاحًا عشوائيًا قويًا
 ```text
 GET  /health
 POST /api/obfuscate
+POST /api/lease
 ```
 
 فحص الخدمة:
@@ -37,5 +40,16 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/obfuscate \
 ```
 
 الرد يحتوي على `code`، وإذا كان `LUAU_SIGNING_PRIVATE_KEY` مضبوطًا فسيحتوي أيضًا على `signature`. شغّل قيمة `code` فقط في بيئة Luau، وليس JSON الكامل.
+
+للحماية الاختيارية من خلال Host Adapter استخدم `runtimeLease: true`. يجب على الـ adapter توفير الدالة `__luau_obfuscator_lease(buildId)` وإرجاع `true` فقط بعد طلب `/api/lease` والتحقق من توقيع Ed25519 وربط `buildId` و`artifactHash`.
+
+طلب إصدار تصريح:
+
+```bash
+curl -X POST https://YOUR-SERVICE.onrender.com/api/lease \
+  -H 'Authorization: Bearer YOUR_OBFUSCATOR_API_KEY' \
+  -H 'Content-Type: application/json' \
+  --data '{"buildId":"32-hex-characters","artifactHash":"64-hex-characters"}'
+```
 
 طلبات الموقع من نفس نطاق Render لا تحتاج إلى إرسال المفتاح يدويًا. الطلبات الخارجية تحتاج رأس `Authorization`.

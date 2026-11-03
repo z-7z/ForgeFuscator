@@ -256,6 +256,9 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
+  const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
+if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
+if leaseGate(${luaStr(Buffer.from(buildID))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
   while (chunks.length < chunkTarget) chunks.push('function() return "" end');
   for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = 'function() return "" end';
   const chunkTable = chunks.join(',');
@@ -270,6 +273,7 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
+${leaseGate}
   local ${decoderName}=(function() ${embeddedDecoder} end)()
   local chunkKdf=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
