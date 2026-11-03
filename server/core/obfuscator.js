@@ -174,6 +174,12 @@ function obfuscate(source, options) {
   const watermark = randomBytes(12).toString('hex');
   const decoderName = `d_${createSymbols().name}`;
   const bootstrapKeyName = `k_${createSymbols().name}`;
+  const runtimeNames = {
+    take: `q_${createSymbols().name}`,
+    kdf: `r_${createSymbols().name}`,
+    derived: `p_${createSymbols().name}`,
+    chunks: `c_${createSymbols().name}`,
+  };
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   const verifierSeed = randomBytes(32);
   const verifierRotation = randomBytes(1)[0] % 32;
@@ -205,7 +211,7 @@ function obfuscate(source, options) {
     const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
     const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
-    const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=chunkKdf(derivedPayloadKey,${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
+    const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
@@ -265,8 +271,8 @@ if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))}
   const chunkTable = chunks.join(',');
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
-if type(loader)~="function" then error("${runtimeError('E17', 'Hidden VM requires source loadstring; use hideVM=false on restricted hosts')}",0) end
-local factory,message=loader(takeChunk(${engineID ?? 0}))
+	if type(loader)~="function" then error("${runtimeError('E17', 'Hidden VM requires source loadstring; use hideVM=false on restricted hosts')}",0) end
+	local factory,message=loader(${runtimeNames.take}(${engineID ?? 0}))
 ${checkpoint}
 if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM load failed')}",0) end
 setfenv(factory,environment)
@@ -276,19 +282,19 @@ local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
 ${leaseGate}
   local ${decoderName}=(function() ${embeddedDecoder} end)()
-  local chunkKdf=(function() ${getKdfSource()} end)()
+  local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
-local derivedPayloadKey
+local ${runtimeNames.derived}
 local chunkReads=0
 local chunkBudget=${chunks.length}
-local chunks={${chunkTable}}
-local function takeChunk(index)
+local ${runtimeNames.chunks}={${chunkTable}}
+local function ${runtimeNames.take}(index)
 ${checkpoint}
 chunkReads+=1
 if chunkReads>chunkBudget then error("${runtimeError('E43', 'Invalid envelope state')}",0) end
-local read=chunks[index]
+local read=${runtimeNames.chunks}[index]
 if type(read)~="function" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-chunks[index]=nil
+${runtimeNames.chunks}[index]=nil
 local bytes=read()
 ${checkpoint}
 if type(bytes)~="string" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
@@ -303,8 +309,8 @@ end
 ${checkpoint}
 return engine[${slots.load}](bytes,env,settings)
 end
-${needsEngine ? `local verifier=interpret(takeChunk(${verifierID}),environment)
-derivedPayloadKey=verifier()
+${needsEngine ? `local verifier=interpret(${runtimeNames.take}(${verifierID}),environment)
+${runtimeNames.derived}=verifier()
 verifier=nil` : ''}
 `;
   if (hybrid) {
@@ -316,23 +322,23 @@ local fn=sensitive[index]
 if type(fn)~="function" then error("${runtimeError('E47', 'Invalid sensitive region')}",0) end
 return fn(...)
 end
-${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(takeChunk(${id}),nativeEnvironment)`).join('\n')}
+${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(${runtimeNames.take}(${id}),nativeEnvironment)`).join('\n')}
 local entry,message
 ${checkpoint}
 if type(nativeLoader)=="function" then
-chunks[${sourceID}]=nil
-entry,message=nativeLoader(takeChunk(${payloadID}),nativeEnvironment)
+${runtimeNames.chunks}[${sourceID}]=nil
+entry,message=nativeLoader(${runtimeNames.take}(${payloadID}),nativeEnvironment)
 else
-chunks[${payloadID}]=nil
+${runtimeNames.chunks}[${payloadID}]=nil
 local sourceLoader=environment[${luaStr(Buffer.from('loadstring'))}]
 if type(sourceLoader)~="function" then error("${runtimeError('E31', 'Hybrid requires a native host adapter or source loadstring')}",0) end
-entry,message=sourceLoader(takeChunk(${sourceID}))
+entry,message=sourceLoader(${runtimeNames.take}(${sourceID}))
 if type(entry)=="function" then setfenv(entry,nativeEnvironment) end
 end
 if type(entry)~="function" then error(message or "${runtimeError('E58', 'Native code load failed')}",0) end
 ${checkpoint}
 return entry(...)`;
-  } else body += `local entry=interpret(takeChunk(${payloadID}),environment)
+  } else body += `local entry=interpret(${runtimeNames.take}(${payloadID}),environment)
 return entry(...)`;
   // Keep generated symbol calls independent from ordinary bootstrap strings.
   // Re-encoding strings after envelope expressions are emitted would add nested
