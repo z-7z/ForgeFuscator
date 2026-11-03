@@ -261,6 +261,8 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const payloadID = seal(bytecode, "entry-bytecode");
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
+  const runtimeOrder = [verifierID, engineID, ...regionIDs].filter(id => id !== null);
+  const terminalIDs = hybrid ? [payloadID, sourceID] : [payloadID];
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
@@ -286,12 +288,18 @@ ${leaseGate}
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
 local chunkReads=0
-local chunkBudget=${chunks.length}
+local chunkBudget=${runtimeOrder.length + 1}
+local expectedOrder={${runtimeOrder.join(',')}}
+local terminalA=${terminalIDs[0]}
+local terminalB=${terminalIDs[1] ?? 'nil'}
 local ${runtimeNames.chunks}={${chunkTable}}
 local function ${runtimeNames.take}(index)
 ${checkpoint}
-chunkReads+=1
-if chunkReads>chunkBudget then error("${runtimeError('E43', 'Invalid envelope state')}",0) end
+local nextRead=chunkReads+1
+if nextRead<=#expectedOrder then
+if index~=expectedOrder[nextRead] then error("${runtimeError('E44', 'Invalid envelope order')}",0) end
+elseif nextRead>chunkBudget or (index~=terminalA and index~=terminalB) then error("${runtimeError('E44', 'Invalid envelope order')}",0) end
+chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]
 if type(read)~="function" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 ${runtimeNames.chunks}[index]=nil
