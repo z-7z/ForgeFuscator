@@ -41,7 +41,7 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/obfuscate \
 
 الرد يحتوي على `code`، وإذا كان `LUAU_SIGNING_PRIVATE_KEY` مضبوطًا فسيحتوي أيضًا على `signature`. شغّل قيمة `code` فقط في بيئة Luau، وليس JSON الكامل.
 
-للحماية الاختيارية من خلال Host Adapter استخدم `runtimeLease: true`. يجب على الـ adapter توفير الدالة `__luau_obfuscator_lease(buildId)` وإرجاع `true` فقط بعد طلب `/api/lease` والتحقق من توقيع Ed25519 وربط `buildId` و`artifactHash`.
+للحماية الاختيارية من خلال Host Adapter استخدم `runtimeLease: true`. يجب على الـ adapter توفير الدالة `__luau_obfuscator_lease(buildId, artifactHash)` وإرجاع `true` فقط بعد طلب `/api/lease` والتحقق من توقيع Ed25519 وربط البصمتين. قيمة `artifactHash` هي SHA-256 للـ Luau bytecode المضمّن.
 
 طلب إصدار تصريح:
 
