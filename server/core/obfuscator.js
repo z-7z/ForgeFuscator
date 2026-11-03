@@ -93,27 +93,33 @@ function controlFlowJunk(source) {
   return 0;
 }
 function deriveVerifierKey(seed) {
-  let state = 0x6d2b79f5;
+  let n = 91;
+  const a = Buffer.alloc(32);
+  const b = Buffer.alloc(32);
   const out = Buffer.alloc(32);
   for (let i = 0; i < 32; i++) {
-    state = (Math.imul((state ^ seed[i]) >>> 0, 1664525) + 1013904223) >>> 0;
-    out[i] = ((state >>> 24) ^ seed[(i + 7) % 32] ^ i) & 255;
+    n = (n + seed[i] + i * 17) % 256;
+    a[i] = (n ^ seed[(i + 7) % 32] ^ i) & 255;
+  }
+  n = 173;
+  for (let i = 0; i < 32; i++) {
+    n = (n + a[(i + 11) % 32] + seed[(i + 13) % 32] + i * 23) % 256;
+    b[i] = (n ^ a[i] ^ seed[(i + 13) % 32]) & 255;
+  }
+  n = 227;
+  for (let i = 0; i < 32; i++) {
+    n = (n + b[(i + 5) % 32] + a[(i + 3) % 32] + i * 31) % 256;
+    out[i] = (n ^ b[i] ^ a[(i + 3) % 32]) & 255;
   }
   return out;
 }
 function verifierSource(seed) {
   const values = Array.from(seed, value => String(value)).join(',');
-  return `local function verify()
-local s={${values}}
-local o=table.create(32)
-local a=1831565813
-for i=1,32 do
-a=(bit32.bxor(a,s[i])*1664525+1013904223)%4294967296
-o[i]=bit32.bxor(bit32.rshift(a,24),s[(i+6)%32+1],i-1)
-end
-return string.char(table.unpack(o))
-end
-return verify()`;
+  return `local s={${values}}
+local function a(x)local o=table.create(32)local n=91 for i=1,32 do n=(n+x[i]+(i-1)*17)%256 o[i]=bit32.bxor(n,x[(i+6)%32+1],i-1)end return o end
+local function b(x)local o=table.create(32)local n=173 for i=1,32 do n=(n+x[(i+10)%32+1]+s[(i+12)%32+1]+(i-1)*23)%256 o[i]=bit32.bxor(n,x[i],s[(i+12)%32+1])end return o end
+local function c(x)local o=table.create(32)local n=227 local q=a(s)for i=1,32 do n=(n+x[(i+4)%32+1]+q[(i+2)%32+1]+(i-1)*31)%256 o[i]=bit32.bxor(n,x[i],q[(i+2)%32+1])end return o end
+local x=c(b(a(s)))local o=table.create(32)for i=1,32 do o[i]=x[i]end return string.char(table.unpack(o))`;
 }
 function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
