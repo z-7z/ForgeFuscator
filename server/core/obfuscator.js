@@ -92,33 +92,33 @@ function controlFlowJunk(source) {
   if (bytes <= 16 * 1024) return randomBytes(1)[0] % 2;
   return 0;
 }
-function deriveVerifierKey(seed) {
+function deriveVerifierKey(seed, rotation) {
   let n = 91;
   const a = Buffer.alloc(32);
   const b = Buffer.alloc(32);
   const out = Buffer.alloc(32);
   for (let i = 0; i < 32; i++) {
     n = (n + seed[i] + i * 17) % 256;
-    a[i] = (n ^ seed[(i + 7) % 32] ^ i) & 255;
+    a[i] = (n ^ seed[(i + 7 + rotation) % 32] ^ i) & 255;
   }
   n = 173;
   for (let i = 0; i < 32; i++) {
-    n = (n + a[(i + 11) % 32] + seed[(i + 13) % 32] + i * 23) % 256;
-    b[i] = (n ^ a[i] ^ seed[(i + 13) % 32]) & 255;
+    n = (n + a[(i + 11 + rotation) % 32] + seed[(i + 13 + rotation) % 32] + i * 23) % 256;
+    b[i] = (n ^ a[i] ^ seed[(i + 13 + rotation) % 32]) & 255;
   }
   n = 227;
   for (let i = 0; i < 32; i++) {
-    n = (n + b[(i + 5) % 32] + a[(i + 3) % 32] + i * 31) % 256;
-    out[i] = (n ^ b[i] ^ a[(i + 3) % 32]) & 255;
+    n = (n + b[(i + 5 + rotation) % 32] + a[(i + 3 + rotation) % 32] + i * 31) % 256;
+    out[i] = (n ^ b[i] ^ a[(i + 3 + rotation) % 32]) & 255;
   }
   return out;
 }
-function verifierSource(seed) {
+function verifierSource(seed, rotation) {
   const values = Array.from(seed, value => String(value)).join(',');
-  return `local s={${values}}
-local function a(x)local o=table.create(32)local n=91 for i=1,32 do n=(n+x[i]+(i-1)*17)%256 o[i]=bit32.bxor(n,x[(i+6)%32+1],i-1)end return o end
-local function b(x)local o=table.create(32)local n=173 for i=1,32 do n=(n+x[(i+10)%32+1]+s[(i+12)%32+1]+(i-1)*23)%256 o[i]=bit32.bxor(n,x[i],s[(i+12)%32+1])end return o end
-local function c(x)local o=table.create(32)local n=227 local q=a(s)for i=1,32 do n=(n+x[(i+4)%32+1]+q[(i+2)%32+1]+(i-1)*31)%256 o[i]=bit32.bxor(n,x[i],q[(i+2)%32+1])end return o end
+  return `local s={${values}}local r=${rotation}
+local function a(x)local o=table.create(32)local n=91 for i=1,32 do n=(n+x[i]+(i-1)*17)%256 o[i]=bit32.bxor(n,x[(i+6+r)%32+1],i-1)end return o end
+local function b(x)local o=table.create(32)local n=173 for i=1,32 do n=(n+x[(i+10+r)%32+1]+s[(i+12+r)%32+1]+(i-1)*23)%256 o[i]=bit32.bxor(n,x[i],s[(i+12+r)%32+1])end return o end
+local function c(x)local o=table.create(32)local n=227 local q=a(s)for i=1,32 do n=(n+x[(i+4+r)%32+1]+q[(i+2+r)%32+1]+(i-1)*31)%256 o[i]=bit32.bxor(n,x[i],q[(i+2+r)%32+1])end return o end
 local x=c(b(a(s)))local o=table.create(32)for i=1,32 do o[i]=x[i]end return string.char(table.unpack(o))`;
 }
 function obfuscate(source, options) {
@@ -170,7 +170,8 @@ function obfuscate(source, options) {
   const bootstrapKeyName = `k_${createSymbols().name}`;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   const verifierSeed = randomBytes(32);
-  const payloadKey = deriveVerifierKey(verifierSeed);
+  const verifierRotation = randomBytes(1)[0] % 32;
+  const payloadKey = deriveVerifierKey(verifierSeed, verifierRotation);
   function seal(bytes, role) {
     const symbols = createSymbols();
     const ordinal = usedChunkSlots.size;
@@ -224,7 +225,7 @@ return s
 end,api.luau_load,api.decrypt,api.keyAssemble}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
-  const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed)), 'verifier') : null;
+  const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const payloadID = seal(bytecode, "entry-bytecode");
