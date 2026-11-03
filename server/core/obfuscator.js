@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, hkdfSync } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { compile } = require('./compiler');
 const { encrypt, luaStr } = require('./serializer');
@@ -20,6 +20,7 @@ const LUAU_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[(=*)\[[\s\S]
 const runtimeError = (code, original) => (DEBUG_RUNTIME_ERRORS ? original : `${code}: ${original}`);
 let vmRuntimeSource = null;
 let aeadDecoderSource = null;
+let kdfSource = null;
 function getVmRuntime() {
   if (vmRuntimeSource === null) {
     const source = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').trimEnd().replace(
@@ -28,7 +29,7 @@ function getVmRuntime() {
     );
     const marker = 'return{luau_newsettings=Q,luau_validatesettings=R,luau_deserialize=ac,luau_load=ad,luau_getcoverage=aa}';
     if (!source.endsWith(marker)) throw new Error('VM export marker not found.');
-    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble}`;
+    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)() local chunkKdf=(function() ${getKdfSource()} end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble,kdf=chunkKdf}`;
   }
   return vmRuntimeSource;
 }
@@ -37,6 +38,10 @@ function getAeadDecoder() {
     aeadDecoderSource = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8').replace('"LUAU-VM:3"', 'string.char(76,85,65,85,45,86,77,58,51)');
   }
   return aeadDecoderSource;
+}
+function getKdfSource() {
+  if (kdfSource === null) kdfSource = fs.readFileSync(path.join(root, 'runtime/kdf.luau'), 'utf8');
+  return kdfSource;
 }
 function obscureFields(source) {
   const reserved = new Set(LUAU_KEYWORDS);
@@ -172,6 +177,7 @@ function obfuscate(source, options) {
   const verifierSeed = randomBytes(32);
   const verifierRotation = randomBytes(1)[0] % 32;
   const payloadKey = deriveVerifierKey(verifierSeed, verifierRotation);
+  const chunkSalt = Buffer.from('LUAU-CHUNK-HKDF-v1');
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
     const j = randomBytes(1)[0] % (i + 1);
@@ -194,9 +200,11 @@ function obfuscate(source, options) {
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
     const isDerivedPayload = isPayload && internalDecoderReady;
-    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, isDerivedPayload ? payloadKey : undefined, undefined, aad);
+    const chunkInfo = Buffer.from(buildID + ':' + ordinal);
+    const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
+    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
-    const pieces = isDerivedPayload ? { declarations: [], assemble: 'local reconstructedKey=derivedPayloadKey' } : keySource(envelope.key, symbols.encode, keyAssembler);
+    const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=chunkKdf(derivedPayloadKey,${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
@@ -237,7 +245,7 @@ s.allowProxyErrors=true
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
-end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=function()return nil end}`;
+end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=api.kdf}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
@@ -262,7 +270,8 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local host=getfenv()
 local environment=setmetatable({},{__index=host,__newindex=host})
-local ${decoderName}=(function() ${embeddedDecoder} end)()
+  local ${decoderName}=(function() ${embeddedDecoder} end)()
+  local chunkKdf=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local derivedPayloadKey
 local chunks={${chunkTable}}
