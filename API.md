@@ -11,7 +11,9 @@ Start Command: npm start
 
 ```text
 NODE_ENV=production
-OBFUSCATOR_API_KEY=ضع-مفتاحًا عشوائيًا قويًا
+OBFUSCATOR_API_KEY=ضع-مفتاحًا-عشوائيًا-قويًا
+PUBLIC_ORIGIN=https://cdn.zeox.xyz
+OBFUSCATOR_RATE_LIMIT=30
 ```
 
 المسارات:
