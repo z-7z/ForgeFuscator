@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomBytes, hkdfSync } = require('node:crypto');
+const { randomBytes, hkdfSync, createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { compile } = require('./compiler');
 const { encrypt, luaStr } = require('./serializer');
@@ -165,6 +165,7 @@ function obfuscate(source, options) {
     if (config.controlFlow && !hybrid && DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] controlFlow skipped for compatibility-sensitive Luau source');
     bytecode = compile(compileSource);
   }
+  const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
   const chunkTarget = 5 + (randomBytes(1)[0] % 12);
@@ -258,7 +259,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
-if leaseGate(${luaStr(Buffer.from(buildID))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
+if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
   while (chunks.length < chunkTarget) chunks.push('function() return "" end');
   for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = 'function() return "" end';
   const chunkTable = chunks.join(',');
