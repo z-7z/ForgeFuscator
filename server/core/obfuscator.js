@@ -274,14 +274,19 @@ local environment=setmetatable({},{__index=host,__newindex=host})
   local chunkKdf=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local derivedPayloadKey
+local chunkReads=0
+local chunkBudget=${chunks.length}
 local chunks={${chunkTable}}
 local function takeChunk(index)
 ${checkpoint}
+chunkReads+=1
+if chunkReads>chunkBudget then error("${runtimeError('E43', 'Invalid envelope state')}",0) end
 local read=chunks[index]
 if type(read)~="function" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 chunks[index]=nil
 local bytes=read()
 ${checkpoint}
+if type(bytes)~="string" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 return bytes
 end
 local engine,settings
