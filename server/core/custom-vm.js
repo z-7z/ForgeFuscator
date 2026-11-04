@@ -1,0 +1,5 @@
+const {randomBytes}=require('node:crypto');
+const OPS=['PUSH_NUMBER','PUSH_STRING','ADD','SUB','MUL','DIV','PRINT','RETURN'];
+function compilePrototype(source){if(typeof source!=='string'||source.length>2048)return null;const m=/^\s*print\(([-+*/(). 0-9]+|"(?:[^"\\]|\\.)*")\)\s*;?\s*$/u.exec(source);if(!m)return null;const expr=m[1];let tokens=expr.match(/"(?:[^"\\]|\\.)*"|\d+(?:\.\d+)?|[+*/()-]/g);if(!tokens||tokens.join('')!==expr.replace(/\s+/g,''))return null;const out=[];const values=[];for(const token of tokens){if(/^\d/.test(token)){out.push(['PUSH_NUMBER',Number(token)]);continue}if(token[0]==='"'){out.push(['PUSH_STRING',JSON.parse(token)]);continue}if('+-*/'.includes(token))out.push([{'+':'ADD','-':'SUB','*':'MUL','/':'DIV'}[token]]);else if(token==='('||token===')')return null}out.push(['PRINT']);return {ops:out,seed:randomBytes(4).readUInt32LE(0)} }
+function permute(seed){const map={};let s=seed>>>0;for(const op of OPS){s=(Math.imul(s,1664525)+1013904223)>>>0;map[op]=1+(s%251)}return map}
+module.exports={compilePrototype,permute,OPS};

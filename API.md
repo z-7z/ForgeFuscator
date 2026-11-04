@@ -79,3 +79,5 @@ npm run benchmark -- ./script.luau 3
 يعرض الأمر حجم الخرج و`min/median/p95/max` لزمن البناء. توجد أيضًا fuzz suite ثابتة تغطي الجداول، closures، coroutines، metatables، typed Luau، والـ Hybrid modes.
 
 للسكربتات التي تتجاوز 128 KiB يختار النظام profile خفيفًا ويعطّل Control Flow فقط؛ AEAD وHKDF وAnti-Tamper وRuntime State Chain وlazy regions تبقى مفعّلة. هذا القرار تلقائي لمنع كلفة startup/FPS غير الضرورية.
+
+يوجد أيضًا prototype منفصل لـ Custom VM في `server/core/custom-vm.js` يدعم حاليًا تعبيرات حسابية بسيطة و`print` فقط، مع opcode permutation لكل Build. لا يتم تفعيله على الإنتاج؛ أي Luau غير مدعوم يعود للمسار الرسمي بدل كسر التوافق. توسيعه ليغطي closures وcoroutines وmetatables يتطلب compiler وruntime مستقلين واختبارات إضافية.
