@@ -53,3 +53,5 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/lease \
 ```
 
 طلبات الموقع من نفس نطاق Render لا تحتاج إلى إرسال المفتاح يدويًا. الطلبات الخارجية تحتاج رأس `Authorization`.
+
+الخيار `runtimeStateChain` مفعّل افتراضيًا. يربط ترتيب قراءة verifier وengine وregions وpayload بحالة runtime قصيرة؛ إعادة الترتيب أو replay يوقف التنفيذ برسالة عامة. يمكن ضبطه إلى `false` فقط عند الحاجة إلى توافق خاص، ولا يضيف كشف Executor أو crash traps.
