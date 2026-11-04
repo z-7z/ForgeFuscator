@@ -11,8 +11,8 @@ function splitHybrid(source) {
     const token = match[0];
     const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
     if (source.slice(lineStart, match.index).trim()) continue;
-    const begin = /^--!xor-vm\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(token);
-    const end = /^--!xor-end\s*$/.test(token);
+    const begin = /^--!(?:xor-vm|protect)\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(token);
+    const end = /^--!(?:xor-end|protect-end)\s*$/.test(token);
     if (begin) {
       if (active) throw new Error('Nested sensitive regions are not supported.');
       if (names.has(begin[1])) throw new Error('Duplicate sensitive region: ' + begin[1]);
