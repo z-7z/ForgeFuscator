@@ -11,6 +11,7 @@ const { splitHybrid } = require('./hybrid');
 const { runtimeGuards } = require('./runtime-guards');
 const { root, tool } = require('./tools');
 const { flatten } = require('./control-flow');
+const { regionPolicy } = require('./region-policy');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -261,8 +262,9 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
-  const lazyPayload = config.lazyRegions && !hybrid && bytecode.length >= 512;
-  const payloadParts = lazyPayload ? Math.min(8, Math.max(2, Math.ceil(bytecode.length / 4096))) : 1;
+  const payloadPolicy = regionPolicy(bytecode.length, { enabled: config.lazyRegions, hybrid: Boolean(hybrid) });
+  const lazyPayload = payloadPolicy.enabled;
+  const payloadParts = payloadPolicy.count;
   const payloadIDs = [];
   for (let part = 0; part < payloadParts; part++) {
     const start = Math.floor(bytecode.length * part / payloadParts);
