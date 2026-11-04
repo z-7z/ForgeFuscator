@@ -77,3 +77,5 @@ npm run benchmark -- ./script.luau 3
 ```
 
 يعرض الأمر حجم الخرج و`min/median/p95/max` لزمن البناء. توجد أيضًا fuzz suite ثابتة تغطي الجداول، closures، coroutines، metatables، typed Luau، والـ Hybrid modes.
+
+للسكربتات التي تتجاوز 128 KiB يختار النظام profile خفيفًا ويعطّل Control Flow فقط؛ AEAD وHKDF وAnti-Tamper وRuntime State Chain وlazy regions تبقى مفعّلة. هذا القرار تلقائي لمنع كلفة startup/FPS غير الضرورية.
