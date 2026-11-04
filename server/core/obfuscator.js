@@ -136,7 +136,8 @@ function obfuscate(source, options) {
   if (sourceBytes > MAX_SOURCE_BYTES) throw new Error(`Source is ${sourceBytes} bytes; the maximum supported size is ${MAX_SOURCE_BYTES} bytes.`);
   const config = require('./options').normalizeOptions(options);
   // Validate without ever executing supplied code.
-  const hybrid = config.hybrid ? splitHybrid(source) : null;
+  const hasProtectedMarkers = /--!(?:protect|xor-vm)\s+[A-Za-z_][A-Za-z0-9_]*|--!(?:protect-end|xor-end)/.test(source);
+  const hybrid = (config.hybrid || (config.sensitiveProfiles && hasProtectedMarkers)) ? splitHybrid(source) : null;
   let compileSource = hybrid ? hybrid.native : source;
   let bytecode;
   let controlFlowNote = null;

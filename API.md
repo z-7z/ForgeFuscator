@@ -60,6 +60,16 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/lease \
 
 الخيار `lazyRegions` مفعّل افتراضيًا للـ payloads الكبيرة. سياسة adaptive تختار 2–8 مناطق حسب الحجم، وتبقي Hybrid والـ payloads الصغيرة على مسار أسرع. كل منطقة AEAD مستقلة وتُجمع بترتيب runtime قبل التحميل؛ هذا lazy regions وليس فك constants منفردة، لأن فك constants الحقيقي يتطلب VM مخصصًا.
 
+للحماية الانتقائية استخدم `sensitiveProfiles: true` مع markers صريحة:
+
+```lua
+--!protect calculate
+return (...) * 7
+--!protect-end
+```
+
+تُحوّل المنطقة إلى region مستقلة وتُحمى بنفس AEAD/HKDF/state chain. العلامات المتداخلة أو غير المغلقة تُرفض، ولا يتم تخمين حدود الدوال. عند تعطيل الخيار تبقى العلامات تعليقات عادية.
+
 لقياس الأداء محليًا قبل النشر:
 
 ```bash
