@@ -12,6 +12,7 @@ const { runtimeGuards } = require('./runtime-guards');
 const { root, tool } = require('./tools');
 const { flatten } = require('./control-flow');
 const { regionPolicy } = require('./region-policy');
+const { applyPerformancePolicy } = require('./performance-policy');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -134,7 +135,7 @@ function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
   const sourceBytes = Buffer.byteLength(source, 'utf8');
   if (sourceBytes > MAX_SOURCE_BYTES) throw new Error(`Source is ${sourceBytes} bytes; the maximum supported size is ${MAX_SOURCE_BYTES} bytes.`);
-  const config = require('./options').normalizeOptions(options);
+  const config = applyPerformancePolicy(require('./options').normalizeOptions(options), sourceBytes);
   // Validate without ever executing supplied code.
   const hasProtectedMarkers = /--!(?:protect|xor-vm)\s+[A-Za-z_][A-Za-z0-9_]*|--!(?:protect-end|xor-end)/.test(source);
   const hybrid = (config.hybrid || (config.sensitiveProfiles && hasProtectedMarkers)) ? splitHybrid(source) : null;
