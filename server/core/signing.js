@@ -23,4 +23,26 @@ function verifyArtifact(code, signature, publicKey) {
   return verify(null, Buffer.from(code, 'utf8'), createPublicKey(publicKey), Buffer.from(signature.signature, 'base64url'));
 }
 
-module.exports = { signArtifact, verifyArtifact, keyId };
+function createManifest(code, options = {}, privateKey = process.env.LUAU_SIGNING_PRIVATE_KEY) {
+  if (!privateKey) return null;
+  const key = createPrivateKey(privateKey);
+  const publicKey = createPublicKey(key);
+  const artifactHash = createHash('sha256').update(code, 'utf8').digest('hex');
+  const optionsHash = createHash('sha256').update(JSON.stringify(options, Object.keys(options).sort()), 'utf8').digest('hex');
+  const payload = JSON.stringify({
+    version: 1,
+    runtimeVersion: process.env.RUNTIME_VERSION || 'luau-vm-14',
+    layoutVersion: 'poly-v2',
+    artifactHash,
+    optionsHash,
+    issuedAt: new Date().toISOString(),
+  });
+  return {
+    payload,
+    algorithm: 'Ed25519',
+    keyId: keyId(publicKey),
+    signature: sign(null, Buffer.from(payload, 'utf8'), key).toString('base64url'),
+  };
+}
+
+module.exports = { signArtifact, verifyArtifact, createManifest, keyId };

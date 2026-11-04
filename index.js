@@ -1,4 +1,4 @@
 const { obfuscate } = require('./server/core/obfuscator');
 const { compile } = require('./server/core/compiler');
-const { signArtifact, verifyArtifact, keyId } = require('./server/core/signing');
-module.exports = { obfuscate, compile, signArtifact, verifyArtifact, keyId };
+const { signArtifact, verifyArtifact, createManifest, keyId } = require('./server/core/signing');
+module.exports = { obfuscate, compile, signArtifact, verifyArtifact, createManifest, keyId };
