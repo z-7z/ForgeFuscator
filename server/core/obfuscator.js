@@ -126,6 +126,9 @@ local function b(x)local o=table.create(32)local n=173 for i=1,32 do n=(n+x[(i+1
 local function c(x)local o=table.create(32)local n=227 local q=a(s)for i=1,32 do n=(n+x[(i+4+r)%32+1]+q[(i+2+r)%32+1]+(i-1)*31)%256 o[i]=bit32.bxor(n,x[i],q[(i+2+r)%32+1])end return o end
 local x=c(b(a(s)))local o=table.create(32)for i=1,32 do o[i]=x[i]end return string.char(table.unpack(o))`;
 }
+function stateStep(state, index) {
+  return (Math.imul((state ^ index) >>> 0, 1664525) + 1013904223) >>> 0;
+}
 function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
   const sourceBytes = Buffer.byteLength(source, 'utf8');
@@ -263,6 +266,11 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
   const runtimeOrder = [verifierID, engineID, ...regionIDs].filter(id => id !== null);
   const terminalIDs = hybrid ? [payloadID, sourceID] : [payloadID];
+  const stateSeed = randomBytes(4).readUInt32LE(0);
+  const stateTrace = [];
+  let stateCursor = stateSeed;
+  for (const id of runtimeOrder) { stateCursor = stateStep(stateCursor, id); stateTrace.push(stateCursor); }
+  const terminalState = stateCursor;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
@@ -290,6 +298,8 @@ local ${runtimeNames.derived}
 local chunkReads=0
 local chunkBudget=${runtimeOrder.length + 1}
 local expectedOrder={${runtimeOrder.join(',')}}
+local expectedState={${stateTrace.join(',')}}
+local state=${stateSeed}
 local terminalA=${terminalIDs[0]}
 local terminalB=${terminalIDs[1] ?? 'nil'}
 local ${runtimeNames.chunks}={${chunkTable}}
@@ -298,7 +308,10 @@ ${checkpoint}
 local nextRead=chunkReads+1
 if nextRead<=#expectedOrder then
 if index~=expectedOrder[nextRead] then error("${runtimeError('E44', 'Invalid envelope order')}",0) end
-elseif nextRead>chunkBudget or (index~=terminalA and index~=terminalB) then error("${runtimeError('E44', 'Invalid envelope order')}",0) end
+${config.runtimeStateChain ? `state=((bit32.bxor(state,index)*1664525)+1013904223)%4294967296
+if state~=expectedState[nextRead] then error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
+elseif nextRead>chunkBudget or (index~=terminalA and index~=terminalB) then error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
+elseif state~=${terminalState} then error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
 chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]
 if type(read)~="function" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
