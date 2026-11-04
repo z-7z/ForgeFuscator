@@ -1,0 +1,5 @@
+const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const {spawnSync}=require('node:child_process');const {obfuscate}=require('../index');const {tool}=require('../server/core/tools');
+function run(code){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lazy-regions-'));try{const file=path.join(dir,'main.luau');fs.writeFileSync(file,code);return spawnSync(tool('luau'),[file],{encoding:'utf8',timeout:30000})}finally{fs.rmSync(dir,{recursive:true,force:true})}}
+const source='local x=0;'+Array.from({length:500},(_,i)=>`x+=${i};`).join('')+'print(x)';
+test('large payload executes with lazy regions enabled and disabled',()=>{const expected='124750\n';for(const options of [{},{lazyRegions:false}]){const result=run(obfuscate(source,options));assert.equal(result.status,0,JSON.stringify(options)+'\n'+result.stderr);assert.equal(result.stdout,expected)}});
+test('small payload keeps the single-region fast path',()=>{const result=run(obfuscate('print(9)',{lazyRegions:true}));assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,'9\n')});
