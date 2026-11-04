@@ -1,0 +1,3 @@
+const test=require('node:test');const assert=require('node:assert/strict');const {compilePrototype,permute,OPS}=require('../server/core/custom-vm');
+test('custom VM prototype produces a per-build opcode permutation',()=>{const program=compilePrototype('print(1+2)');assert(program);const a=permute(program.seed);const b=permute((program.seed+1)>>>0);assert.equal(Object.keys(a).length,OPS.length);assert.notDeepEqual(a,b);assert.equal(program.ops.at(-1)[0],'PRINT')});
+test('unsupported Luau falls back instead of entering prototype',()=>{assert.equal(compilePrototype('local x=1;print(x)'),null);assert.equal(compilePrototype('coroutine.yield(1)'),null);assert.equal(compilePrototype('x'.repeat(2049)),null)});
