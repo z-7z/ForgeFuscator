@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { obfuscate, signArtifact } = require('../index');
+const { obfuscate, signArtifact, createManifest } = require('../index');
 const { normalizeOptions } = require('../server/core/options');
 const { authorized } = require('../server/core/api-auth');
 const { allow } = require('../server/core/rate-limit');
@@ -44,7 +44,8 @@ module.exports = function handler(req, res) {
     const options = normalizeOptions(input.options);
     const code = obfuscate(input.source, options);
     const signature = signArtifact(code);
-    return send(res, 200, signature ? { code, signature } : { code });
+    const manifest = createManifest(code, options);
+    return send(res, 200, signature || manifest ? { code, ...(signature ? { signature } : {}), ...(manifest ? { manifest } : {}) } : { code });
   } catch (error) {
     const requestId = randomUUID();
     console.error(`[${requestId}] obfuscation failed`, error);

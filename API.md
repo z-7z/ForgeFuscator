@@ -41,6 +41,8 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/obfuscate \
 
 الرد يحتوي على `code`، وإذا كان `LUAU_SIGNING_PRIVATE_KEY` مضبوطًا فسيحتوي أيضًا على `signature`. شغّل قيمة `code` فقط في بيئة Luau، وليس JSON الكامل.
 
+عند ضبط `LUAU_SIGNING_PRIVATE_KEY` يعيد API أيضًا `manifest` موقّعًا يحتوي على `artifactHash` و`optionsHash` و`runtimeVersion` و`layoutVersion`. يمكن التحقق من توقيعه باستخدام المفتاح العام المطابق قبل تسليم artifact للعميل.
+
 للحماية الاختيارية من خلال Host Adapter استخدم `runtimeLease: true`. يجب على الـ adapter توفير الدالة `__luau_obfuscator_lease(buildId, artifactHash)` وإرجاع `true` فقط بعد طلب `/api/lease` والتحقق من توقيع Ed25519 وربط البصمتين. قيمة `artifactHash` هي SHA-256 للـ Luau bytecode المضمّن.
 
 طلب إصدار تصريح:
@@ -55,3 +57,11 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/lease \
 طلبات الموقع من نفس نطاق Render لا تحتاج إلى إرسال المفتاح يدويًا. الطلبات الخارجية تحتاج رأس `Authorization`.
 
 الخيار `runtimeStateChain` مفعّل افتراضيًا. يربط ترتيب قراءة verifier وengine وregions وpayload بحالة runtime قصيرة؛ إعادة الترتيب أو replay يوقف التنفيذ برسالة عامة. يمكن ضبطه إلى `false` فقط عند الحاجة إلى توافق خاص، ولا يضيف كشف Executor أو crash traps.
+
+لقياس الأداء محليًا قبل النشر:
+
+```bash
+npm run benchmark -- ./script.luau 3
+```
+
+يعرض الأمر حجم الخرج و`min/median/p95/max` لزمن البناء. توجد أيضًا fuzz suite ثابتة تغطي الجداول، closures، coroutines، metatables، typed Luau، والـ Hybrid modes.

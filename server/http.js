@@ -10,10 +10,11 @@ const { issueLease } = require('./core/lease');
 if (!isMainThread) {
   try {
     const { obfuscate } = require('./core/obfuscator');
-    const { signArtifact } = require('./core/signing');
+    const { signArtifact, createManifest } = require('./core/signing');
     const code = obfuscate(workerData.source, workerData.options);
     const signature = signArtifact(code);
-    parentPort.postMessage(signature ? { code, signature } : { code });
+    const manifest = createManifest(code, workerData.options);
+    parentPort.postMessage(signature || manifest ? { code, ...(signature ? { signature } : {}), ...(manifest ? { manifest } : {}) } : { code });
   } catch (error) { parentPort.postMessage({ error: error.message }); }
 } else {
   const port = Number(process.env.PORT || 3000);
