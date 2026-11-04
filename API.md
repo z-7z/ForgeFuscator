@@ -58,6 +58,8 @@ curl -X POST https://YOUR-SERVICE.onrender.com/api/lease \
 
 الخيار `runtimeStateChain` مفعّل افتراضيًا. يربط ترتيب قراءة verifier وengine وregions وpayload بحالة runtime قصيرة؛ إعادة الترتيب أو replay يوقف التنفيذ برسالة عامة. يمكن ضبطه إلى `false` فقط عند الحاجة إلى توافق خاص، ولا يضيف كشف Executor أو crash traps.
 
+الخيار `lazyRegions` مفعّل افتراضيًا للـ payloads الكبيرة. يقسم Luau bytecode إلى مناطق AEAD مستقلة ويعيد تجميعها بترتيب runtime قبل التحميل؛ payloads الصغيرة تبقى في مسار المنطقة الواحدة لتقليل overhead. هذا lazy regions وليس فك constants منفردة؛ فك constants الحقيقي يتطلب VM مخصصًا.
+
 لقياس الأداء محليًا قبل النشر:
 
 ```bash

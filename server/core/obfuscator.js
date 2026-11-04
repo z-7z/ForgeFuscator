@@ -261,16 +261,25 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
-  const payloadID = seal(bytecode, "entry-bytecode");
+  const lazyPayload = config.lazyRegions && !hybrid && bytecode.length >= 512;
+  const payloadParts = lazyPayload ? Math.min(8, Math.max(2, Math.ceil(bytecode.length / 4096))) : 1;
+  const payloadIDs = [];
+  for (let part = 0; part < payloadParts; part++) {
+    const start = Math.floor(bytecode.length * part / payloadParts);
+    const end = Math.floor(bytecode.length * (part + 1) / payloadParts);
+    payloadIDs.push(seal(bytecode.subarray(start, end), 'entry-bytecode'));
+  }
+  const payloadID = payloadIDs[0];
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
-  const runtimeOrder = [verifierID, engineID, ...regionIDs].filter(id => id !== null);
-  const terminalIDs = hybrid ? [payloadID, sourceID] : [payloadID];
+  const runtimeOrder = [verifierID, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : [])].filter(id => id !== null);
+  const terminalIDs = hybrid ? [payloadID, sourceID] : (lazyPayload ? [] : [payloadID]);
   const stateSeed = randomBytes(4).readUInt32LE(0);
   const stateTrace = [];
   let stateCursor = stateSeed;
   for (const id of runtimeOrder) { stateCursor = stateStep(stateCursor, id); stateTrace.push(stateCursor); }
   const terminalState = stateCursor;
+  const terminalCount = terminalIDs.length ? 1 : 0;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
@@ -296,7 +305,7 @@ ${leaseGate}
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
 local chunkReads=0
-local chunkBudget=${runtimeOrder.length + 1}
+local chunkBudget=${runtimeOrder.length + terminalCount}
 local expectedOrder={${runtimeOrder.join(',')}}
 local expectedState={${stateTrace.join(',')}}
 local state=${stateSeed}
@@ -359,7 +368,7 @@ end
 if type(entry)~="function" then error(message or "${runtimeError('E58', 'Native code load failed')}",0) end
 ${checkpoint}
 return entry(...)`;
-  } else body += `local entry=interpret(${runtimeNames.take}(${payloadID}),environment)
+  } else body += `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)
 return entry(...)`;
   // Keep generated symbol calls independent from ordinary bootstrap strings.
   // Re-encoding strings after envelope expressions are emitted would add nested
