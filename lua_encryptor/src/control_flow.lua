@@ -56,7 +56,7 @@ local SENT = "\0"
 -- ============================================
 
 local function scan_long_bracket_end(src, i, n)
-    local m = src:sub(i):match("^\[(=*)\\[")
+    local m = src:sub(i):match("^%[(=*)%[")
     if not m then return n + 1 end
     local close = "]" .. m .. "]"
     local e = src:find(close, i + #m + 2, true)
@@ -90,7 +90,7 @@ local function scan_interp_end(src, i, n)
                 elseif d == "`" then
                     j = scan_interp_end(src, j, n)
                 elseif d == "[" then
-                    local lb = src:sub(j):match("^\[(=*)\\[")
+                    local lb = src:sub(j):match("^%[(=*)%[")
                     if lb then
                         j = scan_long_bracket_end(src, j, n)
                     else
@@ -194,7 +194,7 @@ local function split_statements(src)
 
     local function handle_interp()
         local e = scan_interp_end(src, i, n)
-        table.insert(lits, src:sub(i, e))
+        table.insert(lits, src:sub(i, e - 1))
         cur = cur .. SENT .. (#lits - 1) .. SENT
         i = e
         lastWord = SENT
@@ -215,10 +215,10 @@ local function split_statements(src)
     end
 
     local function handle_long_bracket()
-        local lb = src:sub(i):match("^\[(=*)\\[")
+        local lb = src:sub(i):match("^%[(=*)%[")
         if lb then
             local e = scan_long_bracket_end(src, i, n)
-            table.insert(lits, src:sub(i, e))
+            table.insert(lits, src:sub(i, e - 1))
             cur = cur .. SENT .. (#lits - 1) .. SENT
             i = e
             lastWord = SENT
@@ -369,24 +369,21 @@ end
 -- ============================================
 
 local function hoist_local(stmt)
-    local attr, rest
-    local am = stmt:match("^((@[%w%.]+ )*)(local )([\s\S]*)$")
-    if not am then
+    local attr, local_kw, rest = stmt:match("^((@[%w%.]+ )*)(local )(.*)$")
+    if not attr then
         return { names = {}, decls = {}, code = stmt }
     end
-    attr = am
-    rest = stmt:sub(#am + 1)
 
     -- Handle local function declaration
-    local fm = rest:match("^function%s+([A-Za-z_][%w_]*)%s*([\s\S]*)$")
-    if fm then
-        if not fm:sub(1, 1):match("[%(<]") then
+    local fname, fbody = rest:match("^function%s+([A-Za-z_][%w_]*)%s*(.*)$")
+    if fname then
+        if not fbody:sub(1, 1):match("[%(<]") then
             error("controlflow: unsupported local function form: " .. stmt:sub(1, 60))
         end
         return {
-            names = { fm },
-            decls = { fm },
-            code = attr .. fm .. " = function " .. rest:sub(#fm + 1)
+            names = { fname },
+            decls = { fname },
+            code = attr .. fname .. " = function " .. fbody
         }
     end
 
@@ -415,7 +412,7 @@ local function hoist_local(stmt)
             i = i + 1
             while i <= n and rest:sub(i, i) == " " do i = i + 1 end
             local tEnd = scan_type_end(rest, i, n)
-            decl = decl .. ": " .. rest:sub(i, tEnd):match("^%s*(.-)%s*$")
+            decl = decl .. ": " .. rest:sub(i, tEnd - 1):match("^%s*(.-)%s*$")
             i = tEnd
             while i <= n and rest:sub(i, i) == " " do i = i + 1 end
         end
@@ -549,7 +546,7 @@ local function flatten(bodySrc, opts)
     for idx = 1, k do
         local stmt = real[idx]
         local head = SV .. " == " .. hx(states[idx]) .. " then" .. ind2
-        if stmt:match("^return(?: |$)") then
+        if (stmt:match("^return ") or stmt == "return") then
             table.insert(cases, head .. stmt)
         else
             local nextState = idx + 1 <= k and states[idx + 1] or EXIT
