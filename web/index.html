@@ -6,30 +6,39 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Luau Obfuscator - CRYPT Studio 3</title>
     <meta name="description" content="Advanced LuaU/Luau obfuscator with anti-tamper, anti-hook, and bytecode encryption" />
-    <noscript>
-      <style>
-        body { 
-          background: #111827; 
-          color: #f9fafb; 
-          font-family: system-ui, -apple-system, sans-serif;
-          padding: 2rem;
-          text-align: center;
-        }
-        h1 { color: #ef4444; }
-        code { background: #1f2937; padding: 0.5rem; border-radius: 0.25rem; }
-      </style>
-      <body>
-        <h1>⚠️ JavaScript Required</h1>
-        <p>This application requires JavaScript to run.</p>
-        <p>Please enable JavaScript and run:</p>
-        <code>cd web && npm install && npm run dev</code>
-        <p>Then open: <strong>http://localhost:3000</strong></p>
-        <p>❌ Do NOT open this file directly from your file system.</p>
-      </body>
-    </noscript>
+    <style>
+      /* Fallback styles for noscript */
+      .no-js-warning { 
+        display: none; 
+        background: #111827; 
+        color: #f9fafb; 
+        font-family: system-ui, -apple-system, sans-serif;
+        padding: 2rem;
+        text-align: center;
+      }
+      .no-js-warning.show { display: block; }
+      .no-js-warning h1 { color: #ef4444; }
+      .no-js-warning code { background: #1f2937; padding: 0.5rem; border-radius: 0.25rem; }
+    </style>
   </head>
   <body>
+    <div class="no-js-warning" id="noJsWarning">
+      <h1>⚠️ JavaScript Required</h1>
+      <p>This application requires JavaScript to run.</p>
+      <p>Please enable JavaScript and run:</p>
+      <code>cd web && npm install && npm run dev</code>
+      <p>Then open: <strong>http://localhost:3000</strong></p>
+      <p>❌ Do NOT open this file directly from your file system.</p>
+    </div>
+    
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
+    
+    <noscript>
+      <style>
+        #noJsWarning { display: block !important; }
+        #root { display: none; }
+      </style>
+    </noscript>
   </body>
 </html>
