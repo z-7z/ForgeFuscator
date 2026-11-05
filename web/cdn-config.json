@@ -1,0 +1,30 @@
+{
+  "domain": "cdn.zeox.xyz",
+  "allowedOrigins": [
+    "https://cdn.zeox.xyz",
+    "http://cdn.zeox.xyz",
+    "https://www.cdn.zeox.xyz",
+    "http://www.cdn.zeox.xyz",
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "https://localhost:3000",
+    "https://localhost:3001"
+  ],
+  "api": {
+    "baseUrl": "/api",
+    "corsEnabled": true,
+    "methods": ["GET", "POST", "OPTIONS", "PUT", "PATCH", "DELETE"],
+    "headers": ["Origin", "X-Requested-With", "Content-Type", "Accept", "Authorization"]
+  },
+  "server": {
+    "port": 3000,
+    "host": "0.0.0.0",
+    "staticDir": "dist",
+    "indexFile": "index.html"
+  },
+  "environment": {
+    "NODE_ENV": "production",
+    "PUBLIC_DOMAIN": "cdn.zeox.xyz"
+  },
+  "notes": "Configure this domain in Railway dashboard under Settings > Domains"
+}

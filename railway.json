@@ -4,7 +4,8 @@
   "description": "Luau Obfuscator Web Interface with React + Vite",
   "environment": {
     "NODE_ENV": "production",
-    "PORT": "${{RAILWAY_PUBLIC_DOMAIN ? 3000 : 8080}}"
+    "PORT": "3000",
+    "PUBLIC_DOMAIN": "cdn.zeox.xyz"
   },
   "build": {
     "command": "cd web && npm install && npm run build && cd ..",

@@ -7,11 +7,18 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 3000,
+    host: true, // Allow external connections
     proxy: {
       '/api': {
         target: 'http://localhost:3001',
         changeOrigin: true,
       }
+    },
+    // Allow CORS for CDN domain
+    cors: {
+      origin: ['https://cdn.zeox.xyz', 'http://cdn.zeox.xyz', '*'],
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization']
     }
   },
   build: {

@@ -8,10 +8,40 @@ const __dirname = path.dirname(__filename)
 
 const app = express()
 const PORT = process.env.PORT || 3000
+const DOMAIN = process.env.PUBLIC_DOMAIN || 'cdn.zeox.xyz'
 
 // Middleware
 app.use(express.json({ limit: '10mb' }))
 app.use(express.urlencoded({ extended: true }))
+
+// CORS Middleware - Configured for CDN domain
+const allowedOrigins = [
+  `https://${DOMAIN}`,
+  `http://${DOMAIN}`,
+  `https://www.${DOMAIN}`,
+  `http://www.${DOMAIN}`,
+  'http://localhost:3000',
+  'http://localhost:3001',
+  'https://localhost:3000',
+  'https://localhost:3001'
+]
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin
+  
+  if (allowedOrigins.includes(origin) || !origin) {
+    res.header('Access-Control-Allow-Origin', origin || '*')
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE')
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization')
+    res.header('Access-Control-Allow-Credentials', 'true')
+  }
+  
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200)
+  }
+  
+  next()
+})
 
 // Serve static files from dist
 app.use(express.static(path.join(__dirname, 'dist')))
