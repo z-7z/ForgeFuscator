@@ -502,4 +502,86 @@ function encryption.init(config)
     end
 end
 
+-- ============================================
+-- VM-Based Encryption (Advanced)
+-- ============================================
+
+-- Encrypt with randomized VM and key derivation
+function encryption.vm_encrypt(code, options)
+    options = options or {}
+    
+    -- Generate VM from script content
+    local vm_generator = require("lua_encryptor.src.vm_generator")
+    local key_derivation = require("lua_encryptor.src.key_derivation")
+    
+    -- Generate VM and derive keys from script
+    local vm_keys = key_derivation.generate_from_script(
+        code, 
+        options.master_key or encryption.config.encryption_key,
+        options.salt or "DEFAULT_SALT"
+    )
+    
+    local vm_def = vm_keys.vm
+    local keys = vm_keys.keys
+    
+    -- Step 1: Apply Control Flow Flattening
+    if options.control_flow or encryption.config.obfuscate_control_flow then
+        local control_flow = require("lua_encryptor.src.control_flow")
+        local flattened = control_flow.flatten(code, {
+            seed = vm_def.seed,
+            junk = 5,
+            pretty = false
+        })
+        code = flattened.code
+    end
+    
+    -- Step 2: Encrypt strings with derived key
+    if options.encrypt_strings or encryption.config.enable_string_encryption then
+        code = code:gsub('("[^"]*")', function(str)
+            local encrypted = encryption.LPH_ENCSTR(str:sub(2, -2), keys.string_key)
+            return 'LPH_ENCSTR("' .. encrypted .. '", "' .. keys.string_key .. '")'
+        end)
+        
+        -- Add LPH_ENCSTR function
+        code = [[
+local function LPH_ENCSTR(str, key)
+    local result = {}
+    for i = 1, #str do
+        local byte = str:byte(i)
+        local key_byte = key:byte((i - 1) % #key + 1)
+        result[i] = string.char(bit32.bxor(byte, key_byte))
+    end
+    return table.concat(result)
+end
+]] .. code
+    end
+    
+    -- Step 3: Encrypt with base key
+    local encrypted = encryption.encrypt_code_lph(code, keys.base_key)
+    
+    -- Step 4: Add VM information to the loader
+    local vm_info = string.format([[
+-- VM Information
+local LPH_VM_SEED = %d
+local LPH_VM_INSTRUCTIONS = %d
+local LPH_VM_JUNK_COUNT = %d
+local LPH_VM_GENERATED = "%s"
+]], 
+        vm_def.seed or 0,
+        vm_def.instruction_set_size or 0,
+        vm_def.num_junk_opcodes or 0,
+        vm_def.generated_at or "unknown"
+    )
+    
+    -- Step 5: Add anti-tamper
+    if options.anti_tamper or encryption.config.enable_anti_tamper then
+        encrypted = require("lua_encryptor.src.anti_tamper").protect_code(encrypted)
+    end
+    
+    -- Combine everything
+    local final_code = vm_info .. "\n" .. encrypted
+    
+    return final_code
+end
+
 return encryption
