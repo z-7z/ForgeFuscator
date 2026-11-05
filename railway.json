@@ -7,15 +7,15 @@
     "PORT": "${{RAILWAY_PUBLIC_DOMAIN ? 3000 : 8080}}"
   },
   "build": {
-    "command": "cd frontend && npm install && npm run build && cd ..",
+    "command": "cd web && npm install && npm run build && cd ..",
     "watch": {
-      "patterns": ["frontend/src/**/*", "frontend/public/**/*"]
+      "patterns": ["web/src/**/*", "web/public/**/*"]
     }
   },
   "run": {
-    "command": "cd frontend && node server.js",
+    "command": "cd web && node server.js",
     "watch": {
-      "patterns": ["frontend/dist/**/*", "frontend/server.js"]
+      "patterns": ["web/dist/**/*", "web/server.js"]
     }
   },
   "plugins": {

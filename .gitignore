@@ -2,9 +2,9 @@
 node_modules/
 *.obfuscated.luau
 
-# Frontend
-frontend/node_modules/
-frontend/dist/
+# Web frontend
+web/node_modules/
+web/dist/
 
 # Railway
 .railway/
