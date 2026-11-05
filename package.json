@@ -11,8 +11,18 @@
     "start": "node server/http.js",
     "obfuscate": "node cli.js",
     "benchmark": "node scripts/benchmark.js",
-    "vercel-build": "npm run setup"
+    "vercel-build": "npm run setup",
+    "frontend:dev": "cd frontend && npm run dev",
+    "frontend:build": "cd frontend && npm run build",
+    "frontend:preview": "cd frontend && npm run preview",
+    "web:start": "cd frontend && node server.js",
+    "web:dev": "concurrently \"npm run start\" \"cd frontend && npm run dev\"",
+    "web:build": "npm run setup && cd frontend && npm install && npm run build",
+    "railway:start": "npm run web:start"
   },
   "engines": { "node": ">=20" },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
 }

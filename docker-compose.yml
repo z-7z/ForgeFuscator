@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  # Backend API server
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=development
+      - PORT=3001
+    volumes:
+      - .:/app
+      - /app/node_modules
+    command: npm run start
+    restart: unless-stopped
+
+  # Frontend development server
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - /app/frontend/node_modules
+    working_dir: /app/frontend
+    command: npm run dev
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Production server (combined)
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    command: npm run web:start
+    restart: unless-stopped

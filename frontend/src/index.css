@@ -1,0 +1,179 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply scroll-smooth;
+  }
+  
+  body {
+    @apply bg-dark-900 text-gray-100 font-sans antialiased;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply px-4 py-2 rounded-lg font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-dark-900;
+  }
+  
+  .btn-primary {
+    @apply bg-primary-600 hover:bg-primary-700 text-white focus:ring-primary-500;
+  }
+  
+  .btn-secondary {
+    @apply bg-dark-800 hover:bg-dark-700 text-gray-300 focus:ring-dark-600;
+  }
+  
+  .btn-danger {
+    @apply bg-red-600 hover:bg-red-700 text-white focus:ring-red-500;
+  }
+  
+  .input {
+    @apply w-full px-4 py-2 bg-dark-800 border border-dark-700 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent;
+  }
+  
+  .card {
+    @apply bg-dark-800 border border-dark-700 rounded-xl shadow-lg;
+  }
+  
+  .toggle {
+    @apply relative inline-flex items-center h-6 rounded-full w-12 transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500;
+  }
+  
+  .toggle-input {
+    @apply absolute w-full h-full rounded-full opacity-0 cursor-pointer;
+  }
+  
+  .toggle-dot {
+    @apply absolute left-0.5 top-0.5 bg-white w-5 h-5 rounded-full transition-transform;
+  }
+  
+  .toggle:has(input:checked) .toggle-dot {
+    @apply transform translate-x-full;
+  }
+  
+  .toggle:has(input:checked) {
+    @apply bg-primary-600;
+  }
+  
+  .toggle:not(:has(input:checked)) {
+    @apply bg-dark-600;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: theme('colors.dark.600') transparent;
+  }
+  
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: theme('colors.dark.600');
+    border-radius: 3px;
+  }
+}
+
+/* Custom syntax highlighting for Lua */
+.code-editor pre {
+  @apply text-sm leading-relaxed;
+}
+
+.code-line {
+  @apply flex;
+}
+
+.code-line-number {
+  @apply w-12 px-3 py-1 text-right text-gray-500 select-none border-r border-dark-700;
+}
+
+.code-content {
+  @apply flex-1 px-3 py-1;
+}
+
+/* Token colors */
+.token-keyword {
+  @apply text-purple-400;
+}
+
+.token-string {
+  @apply text-green-400;
+}
+
+.token-number {
+  @apply text-orange-400;
+}
+
+.token-comment {
+  @apply text-gray-500 italic;
+}
+
+.token-function {
+  @apply text-blue-400;
+}
+
+.token-type {
+  @apply text-cyan-400;
+}
+
+.token-builtin {
+  @apply text-yellow-400;
+}
+
+.token-operator {
+  @apply text-gray-300;
+}
+
+.token-punctuation {
+  @apply text-gray-300;
+}
+
+/* Animation */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.animate-pulse {
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+/* Gradient backgrounds */
+.bg-gradient-radial {
+  background: radial-gradient(circle at center, theme('colors.primary.900') 0%, theme('colors.dark.900') 70%);
+}
+
+/* Header gradient */
+.header-gradient {
+  background: linear-gradient(135deg, theme('colors.primary.600') 0%, theme('colors.primary.800') 100%);
+}
