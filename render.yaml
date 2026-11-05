@@ -1,0 +1,48 @@
+# Render Configuration for Luau Obfuscator Web
+# https://render.com/docs/yaml-spec
+
+services:
+  - type: web
+    name: luau-obfuscator-web
+    runtime: node
+    region: oregon # or your preferred region
+    plan: free
+    
+    # Build configuration
+    build:
+      command: |
+        cd web
+        npm install
+        npm run build
+        cd ..
+      publish_dir: web/dist
+    
+    # Start configuration
+    start:
+      command: node web/server.js
+      port: 3000
+    
+    # Environment variables
+    env_vars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: PUBLIC_DOMAIN
+        value: ${RENDER_EXTERNAL_URL}
+    
+    # Auto-deploy on push
+    auto_deploy: true
+    
+    # Health check
+    health_check:
+      path: /api/health
+      interval: 30
+      timeout: 5
+      retries: 3
+
+# For custom domain
+# Uncomment and update if using custom domain
+# custom_domains:
+#   - domain: cdn.zeox.xyz
+#     cert_issuer: letsencrypt

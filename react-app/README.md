@@ -2,39 +2,6 @@
 
 This is the React + Vite frontend for the CRYPT Studio 3 Luau Obfuscator. It provides a modern, web-based interface for obfuscating Lua/Luau code.
 
-## ⚠️ IMPORTANT: White Page Fix
-
-**If you see a white/blank page, it's because:**
-
-1. You're opening index.html directly from file system (file://) - **THIS WON'T WORK**
-2. You haven't installed dependencies
-3. You haven't started the Vite development server
-
-## ✅ Correct Way to Run
-
-### For Development:
-```bash
-cd web
-npm install
-npm run dev
-```
-Then open: **http://localhost:3000**
-
-### For Production:
-```bash
-cd web
-npm install
-npm run build
-node server.js
-```
-Then open: **http://localhost:3000**
-
-### ❌ WRONG (Will show white page):
-- Opening index.html directly from file explorer
-- Using file:// protocol
-- Not running npm install
-- Not running npm run dev or node server.js
-
 ## Features
 
 - **Modern UI**: Clean, responsive interface with dark theme

@@ -19,7 +19,9 @@
     "web:start": "cd web && node server.js",
     "web:prod": "npm run setup && cd web && npm install && npm run build && cd .. && node web/server.js",
     "railway:start": "npm run web:start",
-    "cdn:start": "PUBLIC_DOMAIN=cdn.zeox.xyz node web/server.js"
+    "cdn:start": "PUBLIC_DOMAIN=cdn.zeox.xyz node web/server.js",
+    "render:build": "cd web && npm install && npm run build",
+    "render:start": "node web/server.js"
   },
   "engines": { "node": ">=20" },
   "license": "MIT",
