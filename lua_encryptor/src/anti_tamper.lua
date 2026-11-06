@@ -42,6 +42,7 @@ anti_tamper.config = {
     
     -- Crash on tamper
     crash_on_tamper = true,
+    auto_install_hooks = false,
     crash_message = "Script tampered with or running in unauthorized environment",
     
     -- Obfuscation for anti-tamper code
@@ -481,8 +482,10 @@ function anti_tamper.init(config)
         }
     end
     
-    -- Install hooks
-    anti_tamper.install_hooks()
+    -- Hooks are opt-in because Luau/Roblox may expose readonly debug tables.
+    if anti_tamper.config.auto_install_hooks then
+        anti_tamper.install_hooks()
+    end
     
     -- Create initial checksums
     if anti_tamper.config.enable_memory_checks then

@@ -16,12 +16,12 @@
     "web:dev": "cd web && npm run dev",
     "web:build": "cd web && npm run build",
     "web:preview": "cd web && npm run preview",
-    "web:start": "cd web && node server.js",
-    "web:prod": "npm run setup && cd web && npm install && npm run build && cd .. && node web/server.js",
-    "railway:start": "npm run web:start",
-    "cdn:start": "PUBLIC_DOMAIN=cdn.zeox.xyz node web/server.js",
-    "render:build": "cd web && npm install && npm run build",
-    "render:start": "node web/server.js"
+    "web:start": "node server/http.js",
+    "web:prod": "npm run setup && node server/http.js",
+    "railway:start": "npm start",
+    "cdn:start": "PUBLIC_DOMAIN=cdn.zeox.xyz node server/http.js",
+    "render:build": "npm run setup",
+    "render:start": "node server/http.js"
   },
   "engines": { "node": ">=20" },
   "license": "MIT",

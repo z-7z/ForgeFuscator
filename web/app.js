@@ -3,13 +3,16 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const KW=new Set("local function end if then else elseif for in do while repeat until return break continue and or not type export typeof nil true false".split(" "));
 const BI=new Set("print warn error assert pairs ipairs tostring tonumber setmetatable getmetatable require game workspace task math string table Vector3 CFrame Instance".split(" "));
 const OPTS=[
-["antiTamper","Anti Tamper","Detects edits to the protected output.",0],
-["antiHook","Anti Hook","Detects hooked functions at runtime.",1],
-["vmFieldRenaming","VM Field Renaming","Renames internal VM fields.",0],
-["encryptedVm","Encrypted VM","Encrypts the VM bytecode.",1],
-["hybridMode","Hybrid Mode","Mixes VM and native-style output.",1],
-["controlFlow","Control Flow","Flattens control flow.",0],
-["preserveComments","Preserve Comments","Keeps comments in the output.",0]];
+["antiTamper","Anti Tamper","Authenticated payload and integrity checks.",0],
+["antiHook","Anti Hook","Best-effort checks for replaced runtime functions.",0],
+["vmFieldRenaming","VM Field Renaming","Renames internal VM fields per build.",0],
+["encryptedVm","Encrypted VM","Loads the VM from an authenticated encrypted region.",1],
+["hybridMode","Hybrid Mode","Uses native adapter regions when available; source fallback remains available.",1],
+["controlFlow","Control Flow","Applies source transformation when the script is eligible.",0],
+["runtimeStateChain","Runtime State Chain","Rejects replayed or out-of-order regions.",0],
+["lazyRegions","Lazy Bytecode Regions","Splits large payloads into authenticated regions.",0],
+["sensitiveProfiles","Sensitive Function Profiles","Protects explicit --!protect regions independently.",0],
+["runtimeLease","Runtime Lease","Requires a configured host adapter and signed lease.",1]];
 const SAMPLE=`type User = {\n    name: string,\n    score: number,\n}\n\nlocal function greet<T>(user: User): string\n    return \`Hello {user.name}\`\nend\n\nprint(greet({\n    name = "Odai",\n    score = 100,\n}))\n`;
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
   let S=store.get("luau-ide",null)||{files:[{id:1,name:"main.luau",content:SAMPLE}],open:[1],active:1,next:2,opts:{},fmt:"Single file",build:"",wrap:false,font:13};
@@ -82,7 +85,7 @@ function download(name,text){const a=document.createElement("a");a.href=URL.crea
 
 function apiOptions(){
   const o=S.opts||{};
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease};
 }
 
 ta.addEventListener("input",()=>{const f=cur();if(!f)return;f.content=ta.value;dirty.add(f.id);render();drawTabs();persist()});
@@ -134,7 +137,7 @@ $("#globalSearch").oninput=e=>{const q=e.target.value.toLowerCase(),box=$("#sear
   box.innerHTML=S.files.flatMap(f=>f.content.split("\n").map((l,i)=>l.toLowerCase().includes(q)?`<li data-id="${f.id}">${esc(f.name)}:${i+1}<small>${esc(l.trim().slice(0,24))}</small></li>`:"").filter(Boolean)).join("")||"<li>No results</li>"};
 $("#searchResults").onclick=e=>{const li=e.target.closest("li[data-id]");if(li)openFile(+li.dataset.id)};
 
-$("#obfOptions").innerHTML=OPTS.map(([k,l,t,w])=>`<label class="row" title="${t}"><span>${l}${w?"<em>May need a native adapter</em>":""}</span><input type="checkbox" class="sw" data-opt="${k}"${S.opts[k]?" checked":""}></label>`).join("");
+$("#obfOptions").innerHTML=OPTS.map(([k,l,t,w])=>{const checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions");return `<label class="row" title="${t}"><span>${l}${w?"<em>May need a native adapter</em>":""}</span><input type="checkbox" class="sw" data-opt="${k}"${checked?" checked":""}></label>`}).join("");
 $("#obfOptions").onchange=e=>{S.opts[e.target.dataset.opt]=e.target.checked;persist()};
 $("#optFormat").value=S.fmt;$("#optFormat").onchange=e=>{S.fmt=e.target.value;persist()};
   $("#optBuild").value=S.build;$("#optBuild").oninput=e=>{S.build=e.target.value;persist()};
@@ -148,7 +151,7 @@ async function run(){
     fill.style.width="72%";b.textContent="Processing...";
     const data=await response.json().catch(()=>({}));
     if(!response.ok||typeof data.code!=="string")throw new Error(data.error||"Obfuscation request failed.");
-    outText=data.code;$("#outText").textContent=outText;fill.style.width="100%";b.disabled=false;b.textContent="Done";b.classList.add("ok");toast(data.signature?"Obfuscated and signed":"Obfuscated successfully");
+    outText=data.code;$("#outText").textContent=outText;fill.style.width="100%";b.disabled=false;b.textContent="Done";b.classList.add("ok");toast(data.manifest?"Obfuscated, signed and manifested":data.signature?"Obfuscated and signed":"Obfuscated successfully");
     setTimeout(()=>{b.textContent="Obfuscate";b.className="primary";bar.classList.remove("on");fill.style.width="0"},1600);
   }catch(error){
     b.disabled=false;b.textContent="Failed";b.classList.add("err");bar.classList.remove("on");fill.style.width="0";$("#outText").textContent=error.message||"Obfuscation request failed.";toast(error.message||"Obfuscation failed");

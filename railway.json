@@ -1,22 +1,22 @@
 {
   "$schema": "https://railway.app/railway.schema.json",
   "name": "luau-obfuscator-web",
-  "description": "Luau Obfuscator Web Interface with React + Vite",
+  "description": "Luau Obfuscator Web Interface",
   "environment": {
     "NODE_ENV": "production",
     "PORT": "3000",
     "PUBLIC_DOMAIN": "cdn.zeox.xyz"
   },
   "build": {
-    "command": "cd web && npm install && npm run build && cd ..",
+    "command": "npm run setup",
     "watch": {
-      "patterns": ["web/src/**/*", "web/public/**/*"]
+      "patterns": ["web/**/*", "server/**/*", "runtime/**/*"]
     }
   },
   "run": {
-    "command": "cd web && node server.js",
+    "command": "node server/http.js",
     "watch": {
-      "patterns": ["web/dist/**/*", "web/server.js"]
+      "patterns": ["web/**/*", "server/**/*", "runtime/**/*"]
     }
   },
   "plugins": {

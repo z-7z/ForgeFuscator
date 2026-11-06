@@ -13,17 +13,11 @@ RUN npm install --production=false
 # Copy all files
 COPY . .
 
-# Build the obfuscator (if needed)
-RUN npm run setup 2>/dev/null || true
-
-# Build frontend
-RUN cd frontend && npm install && npm run build
-
-# Install production dependencies
-RUN npm install --production
+# Install the pinned Luau and Darklua tools used by the backend.
+RUN npm run setup
 
 # Expose port
 EXPOSE 3000
 
 # Start the server
-CMD ["npm", "run", "web:start"]
+CMD ["node", "server/http.js"]
