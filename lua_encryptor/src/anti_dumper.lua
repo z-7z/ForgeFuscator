@@ -31,6 +31,7 @@ anti_dumper.config = {
     
     -- Debug protection
     enable_debug_protection = true,
+    auto_install_debug = false,
     
     -- Performance impact control
     max_performance_impact = 0.05,  -- 5% max performance impact
@@ -452,8 +453,10 @@ function anti_dumper.init(config)
         end
     end
     
-    -- Install debug protection
-    anti_dumper.protect_debug()
+    -- Luau may expose readonly debug tables; installation is explicitly opt-in.
+    if anti_dumper.config.auto_install_debug then
+        anti_dumper.protect_debug()
+    end
 end
 
 return anti_dumper

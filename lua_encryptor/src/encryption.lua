@@ -511,8 +511,8 @@ function encryption.vm_encrypt(code, options)
     options = options or {}
     
     -- Generate VM from script content
-    local vm_generator = require("lua_encryptor.src.vm_generator")
-    local key_derivation = require("lua_encryptor.src.key_derivation")
+    local vm_generator = require("./vm_generator")
+    local key_derivation = require("./key_derivation")
     
     -- Generate VM and derive keys from script
     local vm_keys = key_derivation.generate_from_script(
@@ -526,7 +526,7 @@ function encryption.vm_encrypt(code, options)
     
     -- Step 1: Apply Control Flow Flattening
     if options.control_flow or encryption.config.obfuscate_control_flow then
-        local control_flow = require("lua_encryptor.src.control_flow")
+        local control_flow = require("./control_flow")
         local flattened = control_flow.flatten(code, {
             seed = vm_def.seed,
             junk = 5,
@@ -575,7 +575,7 @@ local LPH_VM_GENERATED = "%s"
     
     -- Step 5: Add anti-tamper
     if options.anti_tamper or encryption.config.enable_anti_tamper then
-        encrypted = require("lua_encryptor.src.anti_tamper").protect_code(encrypted)
+        encrypted = require("./anti_tamper").protect_code(encrypted)
     end
     
     -- Combine everything

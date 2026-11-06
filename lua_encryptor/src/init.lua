@@ -4,25 +4,25 @@ Loads all modules
 ]]
 
 -- Load encryption module
-local encryption = require("lua_encryptor.src.encryption")
+local encryption = require("./encryption")
 
 -- Load VM module
-local vm = require("lua_encryptor.src.vm")
+local vm = require("./vm")
 
 -- Load anti-tamper module
-local anti_tamper = require("lua_encryptor.src.anti_tamper")
+local anti_tamper = require("./anti_tamper")
 
 -- Load anti-dumper module
-local anti_dumper = require("lua_encryptor.src.anti_dumper")
+local anti_dumper = require("./anti_dumper")
 
 -- Load control flow module
-local control_flow = require("lua_encryptor.src.control_flow")
+local control_flow = require("./control_flow")
 
 -- Load VM generator module
-local vm_generator = require("lua_encryptor.src.vm_generator")
+local vm_generator = require("./vm_generator")
 
 -- Load key derivation module
-local key_derivation = require("lua_encryptor.src.key_derivation")
+local key_derivation = require("./key_derivation")
 
 -- Initialize all modules
 encryption.init()
