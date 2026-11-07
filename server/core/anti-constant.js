@@ -1,7 +1,7 @@
 const { randomBytes } = require('node:crypto');
 // Anti-constant pass: masks short string constants out of the compiled
 // bytecode. Each literal (<= 64 ASCII bytes) is replaced by a runtime decode
-// closure with a per-literal random XOR key, so constant dumpers only see
+// closure with a per-literal random multi-byte add/xor chain, so dumpers only see
 // masked byte soup and no plaintext strings.
 const MAX_BYTES = 64;
 const MAX_LITERALS = 4000;
@@ -41,11 +41,24 @@ function decodeShortBody(body) {
   return bytes;
 }
 function maskLiteral(bytes) {
-  const key = 1 + (randomBytes(1)[0] % 255);
+  // Multi-byte key + position-dependent additive shift + XOR, applied per literal.
+  // A single static XOR key would be brute-forced in 255 tries; this chain forces
+  // the attacker to reverse a mixed add/xor stream keyed per build and per literal.
+  const raw = randomBytes(8);
+  const keyLen = 2 + (raw[0] % 5);
+  const key = Array.from(raw.subarray(1, 1 + keyLen), b => 1 + (b % 255));
+  const rot = 1 + (raw[7] % 255);
   let masked = '"';
-  for (const byte of bytes) masked += '\\' + String(byte ^ key).padStart(3, '0');
+  for (let i = 0; i < bytes.length; i++) {
+    const d = (key[i % keyLen] + (i + 1) * 29) % 256;
+    const t = (bytes[i] + d) % 256;
+    masked += '\\' + String(t ^ rot).padStart(3, '0');
+  }
   masked += '"';
-  return '(function(m,k)local o=table.create(#m)for i=1,#m do o[i]=string.char(bit32.bxor(k,string.byte(m,i)))end return table.concat(o)end)(' + masked + ',' + key + ')';
+  let keyStr = '"';
+  for (const b of key) keyStr += '\\' + String(b).padStart(3, '0');
+  keyStr += '"';
+  return '(function(m,K,R)local o=table.create(#m)for i=1,#m do local t=bit32.bxor(string.byte(m,i),R)local d=(string.byte(K,(i-1)%#K+1)+i*29)%256 o[i]=string.char((t-d+512)%256)end return table.concat(o)end)(' + masked + ',' + keyStr + ',' + rot + ')';
 }
 function longBracketLevel(src, pos) {
   if (src[pos] !== '[') return -1;
