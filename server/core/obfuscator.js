@@ -269,7 +269,7 @@ s.allowProxyErrors=true
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
-end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=api.kdf`;
+end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=api.kdf}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
