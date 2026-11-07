@@ -1,369 +1,84 @@
 # Deployment Guide
 
-This guide covers deploying the Luau Obfuscator web interface to various platforms.
+This guide covers deploying the Luau Obfuscator to various platforms. The project is a single Node.js service: `server/http.js` serves the static interface in `web/` (plain HTML/JS/CSS — no npm packages, no build step) and exposes `/api/obfuscate`. The obfuscation toolchain (Luau 0.744 compiler, darklua) is downloaded at setup time with SHA-256 verification via `npm run setup`.
 
-## Railway Deployment (Recommended)
+## Requirements
 
-Railway provides a simple way to deploy your application with automatic CI/CD.
+- Node.js 20+
+- Linux/macOS hosts need `unzip`
+- No npm packages are required to run the server
 
-### Prerequisites
-- GitHub account
-- Railway account (https://railway.app)
-
-### Steps
-
-1. **Fork the repository**
-   ```bash
-   # Clone your fork
-   git clone https://github.com/your-username/test.git
-   cd test
-   ```
-
-2. **Connect to Railway**
-   - Go to https://railway.app
-   - Click "New Project" and select "Deploy from GitHub repo"
-   - Select your fork of the repository
-
-3. **Railway will automatically detect the configuration**
-   - The `railway.json` file contains all the necessary configuration
-   - Railway will:
-     - Install dependencies
-     - Build the frontend
-     - Start the server
-
-4. **Access your deployment**
-   - Once deployed, Railway will provide a public URL
-   - Your obfuscator web interface will be available at that URL
-
-### Custom Configuration
-
-You can customize the Railway deployment by editing `railway.json`:
-
-```json
-{
-  "environment": {
-    "NODE_ENV": "production",
-    "PORT": "3000"
-  },
-  "build": {
-    "command": "cd frontend && npm install && npm run build && cd .."
-  },
-  "run": {
-    "command": "cd frontend && node server.js"
-  }
-}
-```
-
-### Environment Variables
-
-Railway will automatically set:
-- `RAILWAY_PUBLIC_DOMAIN`: Your application's public URL
-- `RAILWAY_ENVIRONMENT`: The environment name
-
-You can add custom environment variables in the Railway dashboard under "Variables".
-
-## Local Development
-
-### Prerequisites
-- Node.js 20 or higher
-- npm or yarn
-
-### Quick Start
+## Local Run
 
 ```bash
-# Install all dependencies
-npm install
-
-# Set up the obfuscator
 npm run setup
-
-# Start the backend server (port 3001)
-npm run start
-
-# In another terminal, start the frontend
-cd frontend
-npm install
-npm run dev
+npm start          # serves http://127.0.0.1:3000
 ```
 
-The frontend will be available at `http://localhost:3000` and will proxy API requests to the backend at `http://localhost:3001`.
+The server binds to loopback only and processes one obfuscation at a time in a worker with a timeout. It is not designed as an open public service; front it with authentication and rate limiting (see the API section below) before any public exposure.
 
-### Using Docker
+## Railway
+
+`railway.json` is included. Deploy from the GitHub repo; Railway runs:
+
+- Build: `npm run setup` (via `render:build`-equivalent script `railway:start` uses `npm start`)
+- Start: `npm start`
+
+Set `PORT` if the platform requires it (Railway injects it automatically).
+
+## Render
+
+- Build command: `npm run setup`  (script `render:build`)
+- Start command: `node server/http.js`  (script `render:start`)
+
+## Docker
+
+A `Dockerfile` is included at the repo root:
 
 ```bash
-# Build and start all services
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-
-# Stop all services
-docker-compose down
+docker build -t luau-obfuscator .
+docker run -p 3000:3000 luau-obfuscator
 ```
 
-Services:
-- API: `http://localhost:3001`
-- Frontend: `http://localhost:3000`
-- Production: `http://localhost:3000`
+## Vercel
 
-## Vercel Deployment
+`vercel-build` runs `npm run setup`. Vercel's serverless model does not fit the long-running local server; use it only for the stateless API handlers under `api/` (`api/health.js`, `api/obfuscate.js`, `api/lease.js`) with `PUBLIC_ORIGIN` and bearer-token auth configured.
 
-### Steps
+## Public API (optional)
 
-1. **Install Vercel CLI**
-   ```bash
-   npm install -g vercel
-   ```
+When exposing `/api/obfuscate` publicly, configure:
 
-2. **Deploy**
-   ```bash
-   # Navigate to frontend directory
-   cd frontend
-   
-   # Deploy
-   vercel
-   ```
+- `API_AUTH_TOKEN` — bearer token required in the `Authorization` header (`server/core/api-auth.js`)
+- Rate limiting is built in (`server/core/rate-limit.js`); tune it for your traffic
+- `PUBLIC_ORIGIN` — the exact origin allowed for CORS
+- `runtimeLease` option — requires a host adapter (`__luau_obfuscator_lease`) and signed lease; not needed for normal use
 
-3. **Configure Environment Variables**
-   - Add `NODE_ENV=production`
-   - Add any other required variables
+## Obfuscation options
 
-4. **Update API Endpoint**
-   - Modify `vite.config.js` to point to your backend API
-   - Or use Vercel's serverless functions for the API
+All options are booleans, validated strictly (`server/core/options.js`):
 
-### Important Notes
-
-- Vercel is optimized for frontend applications
-- For the obfuscation API, you may need to:
-  - Deploy the backend separately (e.g., to Railway)
-  - Use Vercel serverless functions
-  - Configure API proxy in `vite.config.js`
-
-## Netlify Deployment
-
-### Steps
-
-1. **Deploy to Netlify**
-   - Go to https://app.netlify.com
-   - Click "New site from Git"
-   - Select your repository
-   - Set build command: `cd frontend && npm install && npm run build`
-   - Set publish directory: `frontend/dist`
-
-2. **Configure Environment Variables**
-   - Add `NODE_ENV=production`
-
-3. **Update API Endpoint**
-   - Configure the API URL in your frontend code
-
-## Heroku Deployment
-
-### Steps
-
-1. **Create Heroku app**
-   ```bash
-   heroku create
-   ```
-
-2. **Deploy**
-   ```bash
-   git push heroku main
-   ```
-
-3. **Or use container**
-   ```bash
-   heroku container:push web
-   heroku container:release web
-   ```
-
-### Procfile
-
-Create a `Procfile` in the root directory:
-
-```
-web: npm run web:start
-```
-
-## Production Build
-
-### Manual Build
-
-```bash
-# Install all dependencies
-npm install
-
-# Set up obfuscator
-npm run setup
-
-# Build frontend
-cd frontend
-npm install
-npm run build
-
-# Start production server
-cd ..
-node frontend/server.js
-```
-
-### Build Output
-
-- Frontend: `frontend/dist/`
-- Server: `frontend/server.js`
-
-## Configuration Options
-
-### Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `PORT` | Server port | 3000 |
-| `NODE_ENV` | Environment mode | development |
-| `VITE_API_URL` | API base URL | '' (same origin) |
-
-### Obfuscation Options
-
-The frontend supports all obfuscation options from the backend:
-
-- `antiTamper`: Authenticated payload and integrity checks
-- `antiHook`: Best-effort checks for replaced runtime functions
-- `vmFieldRenaming`: Renames internal VM fields per build
-- `encryptedVm`: Loads the VM from an authenticated encrypted region
-- `hybridMode`: Uses native adapter regions when available
-- `controlFlow`: Applies source transformation when eligible
-- `runtimeStateChain`: Rejects replayed or out-of-order regions
-- `lazyRegions`: Splits large payloads into authenticated regions
-- `sensitiveProfiles`: Protects explicit --!protect regions independently
-- `runtimeLease`: Requires a configured host adapter and signed lease
+- `antiTamper` — extra integrity checks (default on)
+- `antiHook` — best-effort runtime function checks
+- `renameVM` — randomize internal VM field names (default on)
+- `hideVM` — load the VM from an authenticated encrypted region (default on)
+- `hybrid` — native adapter regions with source fallback
+- `controlFlow` — source flattening when eligible
+- `runtimeStateChain` — reject replayed/out-of-order regions (default on)
+- `lazyRegions` — split large payloads into authenticated regions (default on)
+- `sensitiveProfiles` — protect explicit `--!protect` regions
+- `runtimeLease` — require a signed lease from a host adapter
+- `robloxMode` — avoid loadstring/setfenv/getfenv requirements for Roblox-like hosts
+- `compact` — smaller output: fewer padding regions and one shared symbol decoder; encryption strength unchanged
 
 ## Troubleshooting
 
-### Common Issues
+1. **`Missing luau-compile. Run npm run setup`** — run `npm run setup`, or set `LUAU_COMPILE` / `LUAU_RUN` / `DARKLUA` to point at your own binaries.
+2. **Port already in use** — set `PORT`.
+3. **Obfuscation fails with a syntax error** — the input must be valid Luau; the official compiler is the source of truth.
+4. **Hidden VM error E17** — the host has no `loadstring`; disable `hideVM` or use `robloxMode`.
 
-1. **Build fails with memory issues**
-   - Increase Node.js memory limit: `NODE_OPTIONS=--max-old-space-size=4096`
-   - Or use a machine with more RAM
+## Security notes
 
-2. **API requests fail**
-   - Check CORS settings in the backend
-   - Ensure the API URL is correct in the frontend
-   - Verify the backend is running
-
-3. **Frontend doesn't load**
-   - Check the build output in `frontend/dist/`
-   - Verify the server is serving the correct files
-   - Check browser console for errors
-
-4. **Obfuscation takes too long**
-   - Reduce the code size
-   - Disable some obfuscation options
-   - Use a more powerful server
-
-### Debug Mode
-
-To enable debug logging:
-
-```bash
-NODE_ENV=development npm run web:start
-```
-
-Or in Railway, add the environment variable:
-- `NODE_ENV=development`
-
-## Monitoring
-
-### Railway Metrics
-
-Railway provides built-in monitoring:
-- CPU usage
-- Memory usage
-- Request logs
-- Error tracking
-
-### Custom Monitoring
-
-You can add custom monitoring by:
-
-1. Adding logging middleware to `frontend/server.js`
-2. Using a monitoring service (e.g., Sentry, Datadog)
-3. Setting up custom metrics
-
-## Scaling
-
-### Horizontal Scaling
-
-The application is stateless and can be scaled horizontally:
-- Multiple instances can run behind a load balancer
-- Each instance handles its own requests
-
-### Vertical Scaling
-
-For CPU-intensive obfuscation:
-- Use machines with more CPU cores
-- Increase memory allocation
-
-### Caching
-
-Consider adding caching for:
-- Frequently obfuscated code
-- Compiled bytecode
-- Static assets
-
-## Security
-
-### HTTPS
-
-All deployments should use HTTPS:
-- Railway: Automatic HTTPS with Let's Encrypt
-- Vercel: Automatic HTTPS
-- Netlify: Automatic HTTPS
-- Heroku: Automatic HTTPS
-
-### CORS
-
-The backend API should configure CORS properly:
-- Allow requests from your frontend domain
-- Restrict to specific origins in production
-
-### Rate Limiting
-
-Consider adding rate limiting to prevent abuse:
-- Use middleware like `express-rate-limit`
-- Limit requests per IP address
-- Set reasonable limits based on your use case
-
-## Updates
-
-### Updating Dependencies
-
-```bash
-# Update all dependencies
-npm update
-
-# Update frontend dependencies
-cd frontend
-npm update
-cd ..
-```
-
-### Rebuilding
-
-After updating dependencies, rebuild the application:
-
-```bash
-# Rebuild frontend
-cd frontend
-npm run build
-cd ..
-
-# Restart server
-npm run web:start
-```
-
-## Support
-
-For deployment issues:
-- Check the Railway documentation: https://docs.railway.app
-- Check the Vite documentation: https://vitejs.dev
-- Check the React documentation: https://react.dev
-- Open a GitHub issue in the repository
+- The server binds to 127.0.0.1 and rejects foreign origins by design.
+- Keys live inside the output by design (self-contained execution); never put server secrets in obfuscated LuaU.
+- Keep the third-party licenses in `licenses/` when redistributing.
