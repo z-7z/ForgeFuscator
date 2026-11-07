@@ -1,3 +1,4 @@
+
 local function decrypt(cipher,key,nonce,tag,customAad)
 if #key~=32 or #nonce~=12 or #tag~=16 then error("Invalid envelope",0) end
 local bxor,band,rol=bit32.bxor,bit32.band,bit32.lrotate
