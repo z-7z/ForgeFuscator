@@ -13,6 +13,8 @@ const { root, tool } = require('./tools');
 const { flatten } = require('./control-flow');
 const { regionPolicy } = require('./region-policy');
 const { applyPerformancePolicy } = require('./performance-policy');
+const { generateKeyCircuit, evaluateCircuit, emitCircuitSource } = require('./key-circuit');
+const { maskStringConstants } = require('./anti-constant');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -99,35 +101,8 @@ function controlFlowJunk(source) {
   if (bytes <= 16 * 1024) return randomBytes(1)[0] % 2;
   return 0;
 }
-function deriveVerifierKey(seed, rotation) {
-  let n = 91;
-  const a = Buffer.alloc(32);
-  const b = Buffer.alloc(32);
-  const out = Buffer.alloc(32);
-  for (let i = 0; i < 32; i++) {
-    n = (n + seed[i] + i * 17) % 256;
-    a[i] = (n ^ seed[(i + 7 + rotation) % 32] ^ i) & 255;
-  }
-  n = 173;
-  for (let i = 0; i < 32; i++) {
-    n = (n + a[(i + 11 + rotation) % 32] + seed[(i + 13 + rotation) % 32] + i * 23) % 256;
-    b[i] = (n ^ a[i] ^ seed[(i + 13 + rotation) % 32]) & 255;
-  }
-  n = 227;
-  for (let i = 0; i < 32; i++) {
-    n = (n + b[(i + 5 + rotation) % 32] + a[(i + 3 + rotation) % 32] + i * 31) % 256;
-    out[i] = (n ^ b[i] ^ a[(i + 3 + rotation) % 32]) & 255;
-  }
-  return out;
-}
-function verifierSource(seed, rotation) {
-  const values = Array.from(seed, value => String(value)).join(',');
-  return `local s={${values}}local r=${rotation}
-local function a(x)local o=table.create(32)local n=91 for i=1,32 do n=(n+x[i]+(i-1)*17)%256 o[i]=bit32.bxor(n,x[(i+6+r)%32+1],i-1)end return o end
-local function b(x)local o=table.create(32)local n=173 for i=1,32 do n=(n+x[(i+10+r)%32+1]+s[(i+12+r)%32+1]+(i-1)*23)%256 o[i]=bit32.bxor(n,x[i],s[(i+12+r)%32+1])end return o end
-local function c(x)local o=table.create(32)local n=227 local q=a(s)for i=1,32 do n=(n+x[(i+4+r)%32+1]+q[(i+2+r)%32+1]+(i-1)*31)%256 o[i]=bit32.bxor(n,x[i],q[(i+2+r)%32+1])end return o end
-local x=c(b(a(s)))local o=table.create(32)for i=1,32 do o[i]=x[i]end return string.char(table.unpack(o))`;
-}
+// Key derivation uses a per-build randomized circuit (see key-circuit.js):
+// a fixed algorithm reimplemented offline could decrypt every past build.
 function stateStep(state, index) {
   return (Math.imul((state ^ index) >>> 0, 1664525) + 1013904223) >>> 0;
 }
@@ -148,12 +123,14 @@ function obfuscate(source, options) {
   const hasProtectedMarkers = /--!(?:protect|xor-vm)\s+[A-Za-z_][A-Za-z0-9_]*|--!(?:protect-end|xor-end)/.test(source);
   const hybrid = (config.hybrid || (config.sensitiveProfiles && hasProtectedMarkers)) ? splitHybrid(source) : null;
   let compileSource = hybrid ? hybrid.native : source;
+  const applyAntiConstant = config.antiConstant && !hybrid && sourceBytes <= 1024 * 1024;
+  if (applyAntiConstant) compileSource = maskStringConstants(compileSource);
   let bytecode;
   let controlFlowNote = null;
   if (config.controlFlow && !hybrid && controlFlowEligible(source)) {
     let flattened = null;
     try {
-      flattened = flatten(source, {
+      flattened = flatten(compileSource, {
         seed: randomBytes(4).readUInt32LE(0),
         junk: config.compact ? 0 : controlFlowJunk(source),
         pretty: false,
@@ -167,11 +144,11 @@ function obfuscate(source, options) {
         bytecode = compile(compileSource);
       } catch (err) {
         controlFlowNote = `flattened output did not compile: ${err && err.message ? err.message : String(err)}`;
-        compileSource = source;
+        compileSource = applyAntiConstant ? maskStringConstants(source) : source;
         bytecode = compile(compileSource);
       }
     } else {
-      compileSource = source;
+      compileSource = applyAntiConstant ? maskStringConstants(source) : source;
       bytecode = compile(compileSource);
     }
     if (controlFlowNote !== null && DEBUG_RUNTIME_ERRORS) console.warn(`[obfuscator] controlFlow fallback: ${controlFlowNote}`);
@@ -183,6 +160,7 @@ function obfuscate(source, options) {
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
   const chunkTarget = config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12);
+  const timerThreshold = config.antiDumper ? 2 + (randomBytes(1)[0] % 4) : 0;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
@@ -190,6 +168,7 @@ function obfuscate(source, options) {
   const bootstrapKeyName = `k_${createSymbols().name}`;
   const runtimeNames = {
     take: `q_${createSymbols().name}`,
+    timer: `t_${createSymbols().name}`,
     kdf: `r_${createSymbols().name}`,
     derived: `p_${createSymbols().name}`,
     chunks: `c_${createSymbols().name}`,
@@ -199,9 +178,11 @@ function obfuscate(source, options) {
   // shared chain state stays in sync. AEAD keys and tags are unaffected.
   const sharedSymbols = config.compact ? createSymbols() : null;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
-  const verifierSeed = randomBytes(32);
-  const verifierRotation = randomBytes(1)[0] % 32;
-  const payloadKey = deriveVerifierKey(verifierSeed, verifierRotation);
+  // Per-build randomized key circuit: every output derives its payload key
+  // through a unique randomly generated op sequence, so reversing one build
+  // does not help decrypt any other build.
+  const keyCircuit = generateKeyCircuit();
+  const payloadKey = evaluateCircuit(keyCircuit);
   const chunkSalt = Buffer.from('LUAU-CHUNK-HKDF-v1');
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
@@ -234,7 +215,7 @@ function obfuscate(source, options) {
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
     const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
-if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
+if not ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 local ${names.ciphertext}=${values[0]}
@@ -244,7 +225,7 @@ local ${names.aad}=${values[3]}
 ${pieces.assemble}
 ${decryptCall}
 reconstructedKey=nil
-${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
 local result=${names.plaintext}
 ${names.plaintext}=nil
@@ -272,7 +253,7 @@ return s
 end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=api.kdf}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
-  const verifierID = needsEngine ? seal(compile(verifierSource(verifierSeed, verifierRotation)), 'verifier') : null;
+  const verifierID = needsEngine ? seal(compile(emitCircuitSource(keyCircuit)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const payloadPolicy = regionPolicy(bytecode.length, { enabled: config.lazyRegions, hybrid: Boolean(hybrid) });
@@ -314,6 +295,7 @@ engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
 local host=${config.robloxMode ? 'type(getfenv)=="function" and getfenv() or _G' : 'getfenv()'}
 local environment=setmetatable({},{__index=host,__newindex=host})
+local ${runtimeNames.timer}=os.clock()
 ${leaseGate}
 ${sharedSymbols ? sharedSymbols.decoder + '\n' : ''}  local ${decoderName}=(function() ${embeddedDecoder} end)()
   local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
@@ -330,19 +312,20 @@ local ${runtimeNames.chunks}={${chunkTable}}
 local function ${runtimeNames.take}(index)
 ${checkpoint}
 local nextRead=chunkReads+1
+${config.antiDumper ? `if os.clock()-${runtimeNames.timer}>${timerThreshold} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E46', 'Runtime exceeded expected time budget')}",0) end` : ''}
 if nextRead<=#expectedOrder then
-if index~=expectedOrder[nextRead] then error("${runtimeError('E44', 'Invalid envelope order')}",0) end
+if index~=expectedOrder[nextRead] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0) end
 ${config.runtimeStateChain ? `state=((bit32.bxor(state,index)*1664525)+1013904223)%4294967296
-if state~=expectedState[nextRead] then error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
-elseif nextRead>chunkBudget or (index~=terminalA and index~=terminalB) then error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
-elseif state~=${terminalState} then error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
+if state~=expectedState[nextRead] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
+elseif nextRead>chunkBudget or (index~=terminalA and index~=terminalB) then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
+elseif state~=${terminalState} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
 chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]
-if type(read)~="function" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
+if type(read)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 ${runtimeNames.chunks}[index]=nil
 local bytes=read()
 ${checkpoint}
-if type(bytes)~="string" then error("${runtimeError('E42', 'Invalid envelope state')}",0) end
+if type(bytes)~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 return bytes
 end
 local engine,settings
