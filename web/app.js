@@ -14,7 +14,9 @@ const OPTS=[
 ["sensitiveProfiles","Sensitive Function Profiles","Protects explicit --!protect regions independently.",0],
 ["runtimeLease","Runtime Lease","Requires a configured host adapter and signed lease.",1],
 ["robloxMode","Roblox Mode","Avoids loadstring/setfenv/getfenv requirements so output can run on Roblox-like hosts.",0],
-["compact","Compact Output","Smaller output via fewer padding regions and one shared symbol decoder; encryption strength unchanged.",0]];
+["compact","Compact Output","Smaller output via fewer padding regions and one shared symbol decoder; encryption strength unchanged.",0],
+["antiDumper","Anti Dumper","Timing guard that wipes all sealed regions when execution is paused or too slow, and wipes state on every error path.",0],
+["antiConstant","Anti Constant","Masks string constants out of the bytecode with per-literal random XOR keys, defeating constant dumpers.",0]];
 const SAMPLE=`type User = {\n    name: string,\n    score: number,\n}\n\nlocal function greet<T>(user: User): string\n    return \`Hello {user.name}\`\nend\n\nprint(greet({\n    name = "Odai",\n    score = 100,\n}))\n`;
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
   let S=store.get("luau-ide",null)||{files:[{id:1,name:"main.luau",content:SAMPLE}],open:[1],active:1,next:2,opts:{},fmt:"Single file",build:"",wrap:false,font:13};
@@ -87,7 +89,7 @@ function download(name,text){const a=document.createElement("a");a.href=URL.crea
 
 function apiOptions(){
   const o=S.opts||{};
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant};
 }
 
 ta.addEventListener("input",()=>{const f=cur();if(!f)return;f.content=ta.value;dirty.add(f.id);render();drawTabs();persist()});

@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--control-flow', '--anti-hook', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   const flags = args.filter(a => a.startsWith('--'));
@@ -16,6 +16,8 @@ try {
   if (flags.includes('--compact')) options.compact = true;
   if (flags.includes('--control-flow')) options.controlFlow = true;
   if (flags.includes('--anti-hook')) options.antiHook = true;
+  if (flags.includes('--anti-dumper')) options.antiDumper = true;
+  if (flags.includes('--anti-constant')) options.antiConstant = true;
   if (flags.includes('--visible-vm')) options.hideVM = false;
   if (flags.includes('--no-anti-tamper')) options.antiTamper = false;
   if (flags.includes('--no-state-chain')) options.runtimeStateChain = false;
