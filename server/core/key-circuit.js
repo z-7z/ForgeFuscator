@@ -73,13 +73,11 @@ function emitCircuitSource(circuit) {
       case 6: lines.push(nS + '[' + P + ']=(bit32.bxor(' + nS + '[' + P + '],' + op.c + ')+' + nS + '[' + Q + '])%256'); break;
     }
   }
-  return 'local ' + nA + '={' + a + '}local ' + nB + '={' + b + '}
-' +
-    'local ' + nS + '=table.create(32)for i=1,32 do ' + nS + '[i]=bit32.bxor(' + nA + '[i],' + nB + '[i])end
-' +
-    lines.join('
-') + '
-' +
+  const NL = String.fromCharCode(10);
+  return 'local ' + nA + '={' + a + '}local ' + nB + '={' + b + '}' + NL +
+    'local ' + nS + '=table.create(32)for i=1,32 do ' + nS + '[i]=bit32.bxor(' + nA + '[i],' + nB + '[i])end' + NL +
+    lines.join(NL) + NL +
     'local ' + nO + '=table.create(32)for i=1,32 do ' + nO + '[i]=' + nS + '[i]end return string.char(table.unpack(' + nO + '))';
 }
+
 module.exports = { generateKeyCircuit, evaluateCircuit, emitCircuitSource };
