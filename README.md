@@ -18,6 +18,8 @@ npm start
 - Anti Tamper: فحص إضافي لبصمة bytecode بعد فك التشفير؛ يعمل افتراضيًا. تحقق Poly1305 أساسي ودائم حتى عند تعطيل هذا الخيار.
 - Anti Hook: اختياري وغير مفعّل افتراضيًا؛ يتحقق من مصدر مجموعة دوال قياسية باستخدام debug.info إن توفر، مع فحوص سلوك بسيطة. قد يتعارض مع بيئات تعدّل المكتبات بصورة مشروعة. لا يكشف كل native hooks أو اعتراضات debug.info.
 - VM Field Renaming: تغيير أسماء حقول VM الداخلية عشوائيًا؛ مفعّل افتراضيًا. إعادة تسمية المتغيرات المحلية وإزالة التعليقات والإخراج بسطر واحد ثابتة.
+- Roblox Mode: يمنع الاعتماد على loadstring وsetfenv وgetfenv ويعطّل ما لا يعمل على مضيفات Roblox؛ مناسب للبيئات المقيدة.
+- Compact Output: يصغّر الناتج عبر تقليص المناطق الوهمية ومشاركة مفكك رموز واحد؛ التشفير ChaCha20-Poly1305 ومفاتيحه كما هي دون أي تغيير.
 
 ## التشفير والمفاتيح
 
@@ -28,7 +30,8 @@ ChaCha20-Poly1305 حقيقي باستخدام node:crypto للتشفير، وف�
 ## CLI والاختبارات
 
 ```sh
-node cli.js examples/demo.luau protected.luau
+node cli.js examples/demo.luau protected.luau --roblox --compact
+# الأعلام: --roblox --compact --control-flow --anti-hook --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
 npm test
 ```
 

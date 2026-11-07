@@ -136,6 +136,14 @@ function obfuscate(source, options) {
   const sourceBytes = Buffer.byteLength(source, 'utf8');
   if (sourceBytes > MAX_SOURCE_BYTES) throw new Error(`Source is ${sourceBytes} bytes; the maximum supported size is ${MAX_SOURCE_BYTES} bytes.`);
   const config = applyPerformancePolicy(require('./options').normalizeOptions(options), sourceBytes);
+  // Roblox-like hosts have no loadstring, no setfenv and no debug library:
+  // force the only configurations that can run there. Encryption is untouched.
+  if (config.robloxMode) {
+    config.hideVM = false;
+    config.hybrid = false;
+    config.sensitiveProfiles = false;
+    config.antiHook = false;
+  }
   // Validate without ever executing supplied code.
   const hasProtectedMarkers = /--!(?:protect|xor-vm)\s+[A-Za-z_][A-Za-z0-9_]*|--!(?:protect-end|xor-end)/.test(source);
   const hybrid = (config.hybrid || (config.sensitiveProfiles && hasProtectedMarkers)) ? splitHybrid(source) : null;
@@ -147,7 +155,7 @@ function obfuscate(source, options) {
     try {
       flattened = flatten(source, {
         seed: randomBytes(4).readUInt32LE(0),
-        junk: controlFlowJunk(source),
+        junk: config.compact ? 0 : controlFlowJunk(source),
         pretty: false,
       }).code;
     } catch (err) {
@@ -174,7 +182,7 @@ function obfuscate(source, options) {
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
-  const chunkTarget = 5 + (randomBytes(1)[0] % 12);
+  const chunkTarget = config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12);
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
@@ -186,6 +194,10 @@ function obfuscate(source, options) {
     derived: `p_${createSymbols().name}`,
     chunks: `c_${createSymbols().name}`,
   };
+  // Compact builds share one symbol decoder across every sealed envelope.
+  // Encode order (seal order) matches runtime decode order exactly, so the
+  // shared chain state stays in sync. AEAD keys and tags are unaffected.
+  const sharedSymbols = config.compact ? createSymbols() : null;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   const verifierSeed = randomBytes(32);
   const verifierRotation = randomBytes(1)[0] % 32;
@@ -207,7 +219,7 @@ function obfuscate(source, options) {
     reserved: layout[7],
   };
   function seal(bytes, role) {
-    const symbols = createSymbols();
+    const symbols = sharedSymbols || createSymbols();
     const ordinal = usedChunkSlots.size;
     const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
@@ -224,8 +236,7 @@ function obfuscate(source, options) {
     const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
 if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
-${symbols.decoder}
-${pieces.declarations.join('\n')}
+${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 local ${names.ciphertext}=${values[0]}
 local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
@@ -301,10 +312,10 @@ if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM lo
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
-local host=getfenv()
+local host=${config.robloxMode ? 'type(getfenv)=="function" and getfenv() or _G' : 'getfenv()'}
 local environment=setmetatable({},{__index=host,__newindex=host})
 ${leaseGate}
-  local ${decoderName}=(function() ${embeddedDecoder} end)()
+${sharedSymbols ? sharedSymbols.decoder + '\n' : ''}  local ${decoderName}=(function() ${embeddedDecoder} end)()
   local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
