@@ -29,8 +29,10 @@ npm start
 - Control Flow Partial: تسطيح تدفق التحكم لمصادر Roblox والأكبر (حتى 96KB بدل 24KB) مع تراجع آمن للبناء العادي إذا رفض الـ flattener المصدر؛ يتطلب تفعيل Control Flow.
 - Seed (`--seed <value>`): بذرة بناء حتمية تعيد إنتاج بنية طبقات التشويش (الأسماء، التقسيمات، الفواصل، الديكويز)؛ مواد التشفير والمفاتيح والـ nonce تبقى عشوائية دائمًا ولا تتأثر بالبذرة.
 - Watch (`--watch`): مراقبة ملف الإدخال وإعادة البناء تلقائيًا عند كل تغيير.
+- Random VM (`randomVM: true`, CLI `--random-vm`, افتراضيًا معطل): المصادر داخل المجموعة المدعومة (تعيينات متغيرات، حساب وأولوية معاملات، دمج نصوص، print) تُعاد كتابتها كـ bytecode لآلة افتراضية مخصصة لكل بناء — أوبكودات مخلوطة، ترميز تعليمات مقنّع بمفتاح XOR عشوائي، ملف سجلات عشوائي الحجم، ترتيب dispatch عشوائي، وأوبكودات ديكوي؛ ما خرج عن المجموعة يرجع للبناء العادي بأمان. بذرة --seed تعيد إنتاج بنية الآلة نفسها، ومواد التشفير لا تتأثر.
+- Double Encryption (`doubleEncryption: true`, CLI `--double-encrypt`, افتراضيًا معطل): طبقة ChaCha20-Poly1305 ثانية مستقلة داخل أظرفة الـ payload؛ المفتاح الداخلي مشتق عبر HKDF-SHA256 بمعلومات مختلفة عن الطبقة الخارجية، وفك الـ bytecode يتطلب كسر ظرفين مستقلين بمعاملين مختلفين.
 - Presets: مجموعات جاهزة — balanced (توازن الحجم والحماية)، max (أقصى حماية)، roblox (مضيفات Roblox المقيدة) — عبر --preset في CLI وأزرار سريعة في الواجهة.
-- اشتقاق المفتاح صار دائرة عمليات عشوائية لكل بناء (52–80 عملية)؛ عكس بناء واحد لا يفك أي بناء آخر، ولا توجد خوارزمية ثابتة يمكن إعادة تنفيذها خارجيًا.
+- اشتقاق المفتاح صار دائرة عمليات عشوائية لكل بناء (64–128 عملية)؛ عكس بناء واحد لا يفك أي بناء آخر، ولا توجد خوارزمية ثابتة يمكن إعادة تنفيذها خارجيًا.
 
 ## التشفير والمفاتيح
 
@@ -44,7 +46,7 @@ ChaCha20-Poly1305 حقيقي باستخدام node:crypto للتشفير، وف�
 
 ```sh
 node cli.js examples/demo.luau protected.luau --roblox --compact
-# الأعلام: --roblox --compact --compress --decoys --bogus-flow --string-split --control-flow --control-flow-partial --seed <value> --watch --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
+# الأعلام: --roblox --compact --compress --decoys --bogus-flow --string-split --control-flow --control-flow-partial --seed <value> --watch --random-vm --double-encrypt --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
 # مجموعات جاهزة: node cli.js input.luau output.luau --preset balanced|max|roblox
 npm test
 ```
