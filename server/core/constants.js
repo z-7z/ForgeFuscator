@@ -62,8 +62,10 @@ end`;
       return `(${a}-${r})`;
     }
     const k = 4 + randomInt(9);
-    const hi = Math.floor(n / 2 ** k);
-    const lo = n % 2 ** k;
+    // Random multiples of the bit32 wrap window keep the value identical
+    // after truncation but make the emitted literals unique per build.
+    const hi = Math.floor(n / 2 ** k) + (1 + randomInt(2 ** 10)) * 2 ** (32 - k);
+    const lo = (n % 2 ** k) + (1 + randomInt(2 ** 10)) * A32;
     return `bit32.bor(bit32.lshift(${hi},${k}),${lo})`;
   }
 
