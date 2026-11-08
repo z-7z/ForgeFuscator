@@ -17,6 +17,7 @@ const OPTS=[
 ["randomVM","Random VM","Recompiles supported scripts into a per-build randomized bytecode VM: shuffled opcodes, masked instruction encoding, random register file and dispatch order.",0],
 ["doubleEncryption","Double Encryption","Independent second ChaCha20-Poly1305 layer on payload chunks with its own HKDF-derived key.",0],
 ["antiEnvProbe","Anti Environment Probe","Detects sandbox/probe environments (hooks on loadstring, injected globals) and fails closed. Best-effort.",0],
+["silentCorrupt","Silent Corruption","Tampered or dumped chunks return corrupted bytes instead of a loud integrity error — dumpers get garbage with no signature.",0],
 ["controlFlowPartial","Control Flow Partial","Flatten Roblox-style or larger sources too; falls back safely if the flattener rejects the source.",0],
 ["controlFlow","Control Flow","Source flattening for eligible scripts.",0],
 ["antiHook","Anti Hook","Best-effort checks for replaced runtime functions.",0],
@@ -100,9 +101,10 @@ function apiOptions(){
   if(S.protection){
     const explicit={protection:S.protection};
     for(const k of Object.keys(o)) explicit[k]=o[k]!==undefined?!!o[k]:false;
+    if(S.watermark) explicit.watermark=S.watermark;
     return explicit;
   }
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,silentCorrupt:!!o.silentCorrupt,watermark:S.watermark||null};
 }
 function renderStats(ms){
   let el=document.getElementById("outStats");
@@ -168,11 +170,14 @@ const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiCons
 function refreshOptBoxes(){$$("#obfOptions .sw").forEach(el=>{const k=el.dataset.opt;el.checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions")})}
 const presetRow=document.createElement("div");
 presetRow.style.cssText="padding:10px 0 0";
-presetRow.innerHTML='<label class="lbl">Protection level</label><select id="protectionSel" style="width:100%;margin:0 0 8px;background:inherit;color:inherit;border:1px solid #3a3f4b;border-radius:6px;padding:6px">'+["","fast","balanced","max","roblox"].map(p=>'<option value="'+p+'">'+(p?(p.charAt(0).toUpperCase()+p.slice(1)):"None (manual options)")+"</option>").join("")+'</select><label class="lbl">Presets</label><div style="display:flex;gap:6px">'+["balanced","max","roblox"].map(p=>'<button data-preset="'+p+'" style="flex:1">'+p.charAt(0).toUpperCase()+p.slice(1)+"</button>").join("")+"</div>";
+presetRow.innerHTML='<label class="lbl">Protection level</label><select id="protectionSel" style="width:100%;margin:0 0 8px;background:inherit;color:inherit;border:1px solid #3a3f4b;border-radius:6px;padding:6px">'+["","fast","balanced","max","roblox"].map(p=>'<option value="'+p+'">'+(p?(p.charAt(0).toUpperCase()+p.slice(1)):"None (manual options)")+"</option>").join("")+'</select><label class="lbl">Watermark (customer trace)</label><input id="watermarkIn" maxlength="64" placeholder="optional customer id" style="width:100%;margin:0 0 8px;background:inherit;color:inherit;border:1px solid #3a3f4b;border-radius:6px;padding:6px"><label class="lbl">Presets</label><div style="display:flex;gap:6px">'+["balanced","max","roblox"].map(p=>'<button data-preset="'+p+'" style="flex:1">'+p.charAt(0).toUpperCase()+p.slice(1)+"</button>").join("")+"</div>";
 $("#obfOptions").appendChild(presetRow);
 const protSel=presetRow.querySelector("#protectionSel");
 protSel.value=S.protection||"";
 protSel.onchange=()=>{S.protection=protSel.value||null;if(S.protection)S.opts={};refreshOptBoxes();persist();toast(S.protection?S.protection+" protection level applied":"Protection level cleared")};
+const wmIn=presetRow.querySelector("#watermarkIn");
+wmIn.value=S.watermark||"";
+wmIn.oninput=()=>{S.watermark=wmIn.value.trim()||null;persist()};
 presetRow.onclick=e=>{const b=e.target.closest("[data-preset]");if(!b)return;S.protection=null;protSel.value="";S.opts=Object.assign({},S.opts,WEB_PRESETS[b.dataset.preset]);refreshOptBoxes();persist();toast(b.dataset.preset+" preset applied")};
 $("#optFormat").value=S.fmt;$("#optFormat").onchange=e=>{S.fmt=e.target.value;persist()};
   $("#optBuild").value=S.build;$("#optBuild").oninput=e=>{S.build=e.target.value;persist()};
