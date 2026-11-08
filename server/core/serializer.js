@@ -1,6 +1,17 @@
 const { randomBytes, createCipheriv } = require('node:crypto');
 function luaStr(bytes) {
-  return '"' + Array.from(Buffer.from(bytes), byte => '\\' + String(byte).padStart(3, '0')).join('') + '"';
+  // Minimal-escape literal: identical byte content, far smaller artifacts.
+  // Quote, single-quote, backslash and backtick stay escaped so the final
+  // output keeps its punctuation-soup properties.
+  const buffer = Buffer.from(bytes);
+  let out = '"';
+  for (const byte of buffer) {
+    if (byte === 34 || byte === 39 || byte === 92 || byte === 96) out += '\\' + String.fromCharCode(byte);
+    else if (byte === 10) out += '\\n';
+    else if (byte >= 32 && byte < 127) out += String.fromCharCode(byte);
+    else out += '\\' + String(byte).padStart(3, '0');
+  }
+  return out + '"';
 }
 function encrypt(bytes, key = randomBytes(32), nonce = randomBytes(12), aad = Buffer.from('LUAU-VM:3')) {
   if (!Buffer.isBuffer(bytes) || !Buffer.isBuffer(key) || !Buffer.isBuffer(nonce) || !Buffer.isBuffer(aad)) {

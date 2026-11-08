@@ -162,7 +162,7 @@ function obfuscate(source, options) {
   // random register file, randomized dispatch order). Anything outside
   // the subset falls back to the normal pipeline unchanged.
   let vmApplied = false;
-  if (config.randomVM && !hybrid && sourceBytes <= 64 * 1024) {
+  if (config.randomVM && !hybrid && sourceBytes <= 128 * 1024) {
     const vmProgram = compileVmProgram(source);
     if (vmProgram !== null) {
       const vmProfile = buildProfile(buildRng);
@@ -345,7 +345,8 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const terminalState = stateCursor;
   const terminalCount = terminalIDs.length ? 1 : 0;
   const antiHook = config.antiHook ? runtimeGuards() : '';
-  const checkpoint = config.antiHook ? 'verifyRuntime()' : '';
+  const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error("' + runtimeError('E63', 'Environment logger detected') + '",0) end end' : '';
+  const checkpoint = [config.antiHook ? 'verifyRuntime()' : '', config.antiEnvProbe ? 'verifyEnv()' : ''].filter(Boolean).join(' ');
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
 if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
@@ -367,6 +368,7 @@ if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM lo
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${antiHook}
+${envProbeGuard}
 local host=${config.robloxMode ? 'type(getfenv)=="function" and getfenv() or _G' : 'getfenv()'}
 local environment=setmetatable({},{__index=host,__newindex=host})
 local ${runtimeNames.timer}=os.clock()
