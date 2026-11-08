@@ -29,6 +29,9 @@ const runtimeError = (code, original) => (DEBUG_RUNTIME_ERRORS ? original : `${c
 let vmRuntimeSource = null;
 let aeadDecoderSource = null;
 let kdfSource = null;
+function watermarkDigest(id) {
+  return createHash('sha256').update('LUAU-WATERMARK:').update(String(id)).digest('hex').slice(0, 24);
+}
 function getVmRuntime() {
   if (vmRuntimeSource === null) {
     const source = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').trimEnd().replace(
@@ -122,7 +125,12 @@ function obfuscate(source, options) {
   if (typeof source !== 'string') throw new TypeError('obfuscate() expects a Luau source string.');
   const sourceBytes = Buffer.byteLength(source, 'utf8');
   if (sourceBytes > MAX_SOURCE_BYTES) throw new Error(`Source is ${sourceBytes} bytes; the maximum supported size is ${MAX_SOURCE_BYTES} bytes.`);
-  const config = applyPerformancePolicy(require('./options').normalizeOptions(options), sourceBytes);
+  const normalized = require('./options').normalizeOptions(options);
+  const silentCorruptOption = normalized.silentCorrupt === true;
+  const watermarkOption = normalized.watermark || null;
+  const config = applyPerformancePolicy(normalized, sourceBytes);
+  config.silentCorrupt = silentCorruptOption;
+  config.watermark = watermarkOption;
   // Roblox-like hosts have no loadstring, no setfenv and no debug library:
   // force the only configurations that can run there. Encryption is untouched.
   if (config.robloxMode) {
@@ -207,7 +215,7 @@ function obfuscate(source, options) {
   const timerThreshold = config.antiDumper ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
-  const watermark = randomBytes(12).toString('hex');
+  const watermark = config.watermark ? watermarkDigest(config.watermark) : randomBytes(12).toString('hex');
   const decoderName = `d_${createSymbols().name}`;
   const bootstrapKeyName = `k_${createSymbols().name}`;
   const runtimeNames = {
@@ -278,7 +286,7 @@ function obfuscate(source, options) {
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
     const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
-if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
+if not ok then ${config.silentCorrupt ? `${names.plaintext}=string.rep(string.char(237),64)` : `error("${runtimeError('E53', 'Integrity check failed')}",0)`} end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 local ${names.ciphertext}=${values[0]}
@@ -294,13 +302,12 @@ local innerNonce=string.sub(${names.plaintext},17,28)
 local innerCt=string.sub(${names.plaintext},29)
 local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
 local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,"LUAU-DOUBLE-V2") end)
-if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not innerOk then ${config.silentCorrupt ? `innerPlain=string.rep(string.char(237),64)` : `error("${runtimeError('E53', 'Integrity check failed')}",0)`} end
 ${names.plaintext}=innerPlain
 innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
-` : ''}${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
+` : ''}${config.compress ? `${config.silentCorrupt ? `local infOk,infVal=pcall(function() return ${runtimeNames.inflate}(${names.plaintext}) end) if infOk then ${names.plaintext}=infVal end` : `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})`}` : ''}
 reconstructedKey=nil
-${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
+${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then ${config.silentCorrupt ? `${names.plaintext}=string.rep(string.char(237),64)` : `error("${runtimeError('E53', 'Integrity check failed')}",0)`} else ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1}) end` : ''}
 local result=${names.plaintext}
 ${names.plaintext}=nil
 ${names.ciphertext}=nil
@@ -359,6 +366,7 @@ if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))}
   const makeFiller = () => {
     if (!config.decoys) return 'function() return "" end';
     const junk = buildRng.randomBytes(40 + (buildRng.randomBytes(1)[0] % 41));
+    Buffer.from(watermark, 'hex').copy(junk, 4 + (buildRng.randomBytes(1)[0] % Math.max(1, junk.length - 16)));
     const wrongLen = junk.length + 1 + (buildRng.randomBytes(1)[0] % 17);
     return `function() local b=${luaStr(junk)} if #b~=${wrongLen} then error("${runtimeError('E53', 'Integrity check failed')}",0) end return b end`;
   };
@@ -468,4 +476,4 @@ return entry(...)`;
   } finally { buildRng.clearBuildSeed(); }
   }
 }
-module.exports = { obfuscate, controlFlowEligible };
+module.exports = { obfuscate, controlFlowEligible, watermarkDigest };
