@@ -37,9 +37,15 @@ test('max preset enables bogusFlow', () => {
 test('bogusFlow build runs and prints the same output', () => {
   assertRuns('print("bogus-ok")', { bogusFlow: true });
 });
-test('bogusFlow build is larger than the plain build', () => {
+test('bogusFlow emits dead branches in the output', () => {
   const source = 'print("size-check")';
-  assert.ok(obfuscate(source, { bogusFlow: true }).length > obfuscate(source, {}).length);
+  // Raw output length is dominated by random layout (chunk count, symbol
+  // lengths, ciphertext escaping), so assert on the dead-branch markers
+  // themselves: every bogusFlow branch carries an E53 error string.
+  const branches = (code) => (code.match(/E53:/g) || []).length;
+  const plain = obfuscate(source, {});
+  const withBogus = obfuscate(source, { bogusFlow: true });
+  assert.ok(branches(withBogus) >= branches(plain) + 4, 'expected extra dead branches from bogusFlow');
 });
 test('bogusFlow with compress and decoys still runs', () => {
   assertRuns('print("bogus-combo")', { bogusFlow: true, compress: true, decoys: true });
