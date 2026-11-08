@@ -15,6 +15,7 @@ const { regionPolicy } = require('./region-policy');
 const { applyPerformancePolicy } = require('./performance-policy');
 const { generateKeyCircuit, evaluateCircuit, emitCircuitSource } = require('./key-circuit');
 const { maskStringConstants } = require('./anti-constant');
+const { scatterStringConstants } = require('./string-scatter');
 const { compressBytes, emitInflateSource } = require('./compress');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
@@ -85,15 +86,23 @@ function transform(source) {
     return fs.readFileSync(output, 'utf8').trim();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
-function controlFlowEligible(source) {
+function controlFlowEligible(source, relaxed) {
   const bytes = Buffer.byteLength(source, 'utf8');
   const lines = (source.match(/\n/g) || []).length + 1;
   const functions = (source.match(/\bfunction\b/g) || []).length;
   const loops = (source.match(/\b(?:for|while|repeat)\b/g) || []).length;
-  if (bytes > 24 * 1024 || lines > 260 || functions > 24 || loops > 20) return false;
-  if (/\b(?:game|workspace|Players|ReplicatedStorage|require|task|coroutine|setmetatable|getmetatable|getfenv|setfenv|loadstring|pcall|xpcall)\b/.test(source)) return false;
-  if (/\bfunction\s*<[^>]+>/.test(source) || /\btype\s+[A-Za-z_]/.test(source)) return false;
-  if (/:\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*[.(])/.test(source)) return false;
+  // The partial profile raises the size ceiling and lifts the conservative
+  // keyword/type/method exclusions: the flattener and the compile step
+  // both fail safely back to the unflattened source.
+  const ceiling = relaxed
+    ? { bytes: 96 * 1024, lines: 1024, functions: 96, loops: 80 }
+    : { bytes: 24 * 1024, lines: 260, functions: 24, loops: 20 };
+  if (bytes > ceiling.bytes || lines > ceiling.lines || functions > ceiling.functions || loops > ceiling.loops) return false;
+  if (!relaxed) {
+    if (/\b(?:game|workspace|Players|ReplicatedStorage|require|task|coroutine|setmetatable|getmetatable|getfenv|setfenv|loadstring|pcall|xpcall)\b/.test(source)) return false;
+    if (/\bfunction\s*<[^>]+>/.test(source) || /\btype\s+[A-Za-z_]/.test(source)) return false;
+    if (/:\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*[.(])/.test(source)) return false;
+  }
   return true;
 }
 function controlFlowJunk(source) {
@@ -125,10 +134,17 @@ function obfuscate(source, options) {
   const hybrid = (config.hybrid || (config.sensitiveProfiles && hasProtectedMarkers)) ? splitHybrid(source) : null;
   let compileSource = hybrid ? hybrid.native : source;
   const applyAntiConstant = config.antiConstant && !hybrid && sourceBytes <= 1024 * 1024;
+  // Scatter runs before the anti-constant mask so both layers compose; the
+  // scattered source must still compile or the original is kept unchanged.
+  const applyScatter = config.stringSplit && !hybrid && sourceBytes <= 1024 * 1024;
+  if (applyScatter) {
+    const scattered = scatterStringConstants(compileSource);
+    try { compile(scattered); compileSource = scattered; } catch (err) { /* keep original source */ }
+  }
   if (applyAntiConstant) compileSource = maskStringConstants(compileSource);
   let bytecode;
   let controlFlowNote = null;
-  if (config.controlFlow && !hybrid && controlFlowEligible(source)) {
+  if (config.controlFlow && !hybrid && controlFlowEligible(source, config.controlFlowPartial)) {
     let flattened = null;
     try {
       flattened = flatten(compileSource, {
@@ -391,4 +407,4 @@ return entry(...)`;
   compile(code);
   return code;
 }
-module.exports = { obfuscate };
+module.exports = { obfuscate, controlFlowEligible };
