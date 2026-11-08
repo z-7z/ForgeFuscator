@@ -174,7 +174,12 @@ function obfuscate(source, options) {
     const vmProgram = compileVmProgram(source);
     if (vmProgram !== null) {
       const vmProfile = buildProfile(buildRng);
-      compileSource = emitVmSource(serializeProgram(vmProgram, vmProfile), vmProfile, vmProgram.varCount);
+      const vmGlobals = [];
+      const seenGlobals = new Set();
+      for (const instr of vmProgram.ops) {
+        if (instr.op === 'PUSH_GLOBAL' && !seenGlobals.has(instr.idx)) { seenGlobals.add(instr.idx); vmGlobals.push({ idx: instr.idx, name: instr.name }); }
+      }
+      compileSource = emitVmSource(serializeProgram(vmProgram, vmProfile), vmProfile, vmProgram.varCount, vmGlobals);
       bytecode = compile(compileSource);
       vmApplied = true;
     } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: source outside the supported VM subset');
