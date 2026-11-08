@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--seed', '--watch', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   let presetName = null;
@@ -10,6 +10,13 @@ try {
     presetName = args[presetIndex + 1];
     if (!presetName || presetName.startsWith('--')) throw new Error('--preset expects a name: balanced, max, roblox');
     args.splice(presetIndex, 2);
+  }
+  let seedValue = null;
+  const seedIndex = args.indexOf('--seed');
+  if (seedIndex !== -1) {
+    seedValue = args[seedIndex + 1];
+    if (!seedValue || seedValue.startsWith('--')) throw new Error('--seed expects a value: up to 64 characters');
+    args.splice(seedIndex, 2);
   }
   const flags = args.filter(a => a.startsWith('--'));
   const positional = args.filter(a => !a.startsWith('--'));
@@ -22,7 +29,8 @@ try {
     + '  Host: --roblox'
     + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-dumper --anti-constant --bogus-flow --string-split'
     + '  VM: --visible-vm'
-    + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions');
+    + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions'
+    + '  Repro: --seed <value> --watch');
   if (path.resolve(input) === path.resolve(output)) throw new Error('Input and output must be different files.');
   const options = {};
   if (flags.includes('--roblox')) options.robloxMode = true;
@@ -36,6 +44,7 @@ try {
   if (flags.includes('--bogus-flow')) options.bogusFlow = true;
   if (flags.includes('--control-flow-partial')) options.controlFlowPartial = true;
   if (flags.includes('--string-split')) options.stringSplit = true;
+  if (seedValue !== null) options.seed = seedValue;
   if (flags.includes('--visible-vm')) options.hideVM = false;
   if (flags.includes('--no-anti-tamper')) options.antiTamper = false;
   if (flags.includes('--no-state-chain')) options.runtimeStateChain = false;
@@ -45,7 +54,22 @@ try {
     if (!Object.hasOwn(PRESETS, presetName)) throw new Error('Unknown preset: ' + presetName + ' (use: balanced, max, roblox)');
     Object.assign(options, PRESETS[presetName]);
   }
-  const result = obfuscate(fs.readFileSync(input, 'utf8'), options);
-  fs.writeFileSync(output, result, { flag: 'wx' });
-  console.log('Written ' + Buffer.byteLength(result) + ' bytes to ' + output);
+  const buildOnce = (initial) => {
+    const result = obfuscate(fs.readFileSync(input, 'utf8'), options);
+    fs.writeFileSync(output, result, initial ? { flag: 'wx' } : {});
+    console.log('Written ' + Buffer.byteLength(result) + ' bytes to ' + output);
+  };
+  if (flags.includes('--watch')) {
+    console.log('Watching ' + input + ' for changes (Ctrl+C to stop)...');
+    buildOnce(true);
+    let rebuilding = false;
+    fs.watchFile(input, { interval: 250 }, () => {
+      if (rebuilding) return;
+      rebuilding = true;
+      try { buildOnce(false); } catch (error) { console.error(error.message); }
+      rebuilding = false;
+    });
+  } else {
+    buildOnce(true);
+  }
 } catch (error) { console.error(error.message); process.exitCode = 1; }

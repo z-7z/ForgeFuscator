@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomBytes, hkdfSync, createHash } = require('node:crypto');
+const buildRng = require('./rng');
 const { spawnSync } = require('node:child_process');
 const { compile } = require('./compiler');
 const { encrypt, luaStr } = require('./serializer');
@@ -55,10 +56,10 @@ function obscureFields(source) {
   const used = new Set();
   const generateName = () => {
     for (;;) {
-      let name = String.fromCharCode(97 + (randomBytes(1)[0] % 26));
-      const length = 3 + (randomBytes(1)[0] % 5);
+      let name = String.fromCharCode(97 + (buildRng.randomBytes(1)[0] % 26));
+      const length = 3 + (buildRng.randomBytes(1)[0] % 5);
       for (let i = 1; i < length; i++) {
-        const b = randomBytes(1)[0];
+        const b = buildRng.randomBytes(1)[0];
         name += String.fromCharCode(b % 2 === 0 ? 97 + (b % 26) : 48 + (b % 10));
       }
       if (!reserved.has(name) && !used.has(name)) {
@@ -107,8 +108,8 @@ function controlFlowEligible(source, relaxed) {
 }
 function controlFlowJunk(source) {
   const bytes = Buffer.byteLength(source, 'utf8');
-  if (bytes <= 8 * 1024) return 2 + (randomBytes(1)[0] % 3);
-  if (bytes <= 16 * 1024) return randomBytes(1)[0] % 2;
+  if (bytes <= 8 * 1024) return 2 + (buildRng.randomBytes(1)[0] % 3);
+  if (bytes <= 16 * 1024) return buildRng.randomBytes(1)[0] % 2;
   return 0;
 }
 // Key derivation uses a per-build randomized circuit (see key-circuit.js):
@@ -129,6 +130,11 @@ function obfuscate(source, options) {
     config.sensitiveProfiles = false;
     config.antiHook = false;
   }
+  // Deterministic builds: --seed replays the obfuscation structure only
+  // (names, layouts, splits, decoys). Key material, nonces, salts, tags
+  // and the per-build key circuit always stay CSPRNG.
+  if (config.seed) buildRng.setBuildSeed(String(config.seed));
+  try {
   // Validate without ever executing supplied code.
   const hasProtectedMarkers = /--!(?:protect|xor-vm)\s+[A-Za-z_][A-Za-z0-9_]*|--!(?:protect-end|xor-end)/.test(source);
   const hybrid = (config.hybrid || (config.sensitiveProfiles && hasProtectedMarkers)) ? splitHybrid(source) : null;
@@ -148,7 +154,7 @@ function obfuscate(source, options) {
     let flattened = null;
     try {
       flattened = flatten(compileSource, {
-        seed: randomBytes(4).readUInt32LE(0),
+        seed: buildRng.randomBytes(4).readUInt32LE(0),
         junk: config.compact ? 0 : controlFlowJunk(source),
         pretty: false,
       }).code;
@@ -176,8 +182,8 @@ function obfuscate(source, options) {
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
-  const chunkTarget = (config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (randomBytes(1)[0] % 4) : 0);
-  const timerThreshold = config.antiDumper ? 2 + (randomBytes(1)[0] % 4) : 0;
+  const chunkTarget = (config.compact ? 3 + (buildRng.randomBytes(1)[0] % 3) : 5 + (buildRng.randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0);
+  const timerThreshold = config.antiDumper ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
@@ -204,7 +210,7 @@ function obfuscate(source, options) {
   const chunkSalt = Buffer.concat([Buffer.from('LUAU-CHUNK-HKDF-v2:'), randomBytes(16)]);
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
-    const j = randomBytes(1)[0] % (i + 1);
+    const j = buildRng.randomBytes(1)[0] % (i + 1);
     [layout[i], layout[j]] = [layout[j], layout[i]];
   }
   const slots = {
@@ -242,9 +248,9 @@ local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}
-${config.bogusFlow ? `if string.len(${names.aad})*0==${1 + (randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${config.bogusFlow ? `if string.len(${names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${decryptCall}
-${config.bogusFlow ? `if string.len(${names.plaintext})*0==${1 + (randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${config.bogusFlow ? `if string.len(${names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
@@ -258,7 +264,7 @@ ${names.aad}=nil
 return result
 end`;
     let slot;
-    do slot = 1 + (randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
+    do slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
     usedChunkSlots.add(slot);
     chunks[slot - 1] = rendered;
     return slot;
@@ -292,7 +298,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
   const runtimeOrder = [verifierID, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : [])].filter(id => id !== null);
   const terminalIDs = hybrid ? [payloadID, sourceID] : (lazyPayload ? [] : [payloadID]);
-  const stateSeed = randomBytes(4).readUInt32LE(0);
+  const stateSeed = buildRng.randomBytes(4).readUInt32LE(0);
   const stateTrace = [];
   let stateCursor = stateSeed;
   for (const id of runtimeOrder) { stateCursor = stateStep(stateCursor, id); stateTrace.push(stateCursor); }
@@ -305,8 +311,8 @@ if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease 
 if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
   const makeFiller = () => {
     if (!config.decoys) return 'function() return "" end';
-    const junk = randomBytes(40 + (randomBytes(1)[0] % 41));
-    const wrongLen = junk.length + 1 + (randomBytes(1)[0] % 17);
+    const junk = buildRng.randomBytes(40 + (buildRng.randomBytes(1)[0] % 41));
+    const wrongLen = junk.length + 1 + (buildRng.randomBytes(1)[0] % 17);
     return `function() local b=${luaStr(junk)} if #b~=${wrongLen} then error("${runtimeError('E53', 'Integrity check failed')}",0) end return b end`;
   };
   while (chunks.length < chunkTarget) chunks.push(makeFiller());
@@ -355,7 +361,7 @@ ${runtimeNames.chunks}[index]=nil
 local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end
 ${checkpoint}
 if type(bytes)~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-${config.bogusFlow ? `if string.len(bytes)*0==${1 + (randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${config.bogusFlow ? `if string.len(bytes)*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 return bytes
 end
 local engine,settings
@@ -406,5 +412,6 @@ return entry(...)`;
   if (/[\r\n]/.test(code)) throw new Error('Single-line output validation failed.');
   compile(code);
   return code;
+  } finally { buildRng.clearBuildSeed(); }
 }
 module.exports = { obfuscate, controlFlowEligible };

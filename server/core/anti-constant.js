@@ -1,4 +1,4 @@
-const { randomBytes } = require('node:crypto');
+const { randomBytes } = require('./rng'); // deterministic under --seed, CSPRNG otherwise
 // Anti-constant pass: masks short string constants out of the compiled
 // bytecode. Each literal (<= 64 ASCII bytes) is replaced by a runtime decode
 // closure with a per-literal random multi-byte add/xor chain, so dumpers only see
