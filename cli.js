@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   const flags = args.filter(a => a.startsWith('--'));
@@ -9,11 +9,17 @@ try {
   const unknown = flags.filter(f => !FLAGS.has(f));
   if (unknown.length) throw new Error('Unknown option: ' + unknown.join(', '));
   const [input, output, ...extra] = positional;
-  if (!input || !output || extra.length) throw new Error('Usage: node cli.js input.luau output.luau [--roblox] [--compact] [--control-flow] [--anti-hook] [--visible-vm] [--no-anti-tamper] [--no-state-chain] [--no-lazy-regions]');
+  if (!input || !output || extra.length) throw new Error('Usage: node cli.js input.luau output.luau [flags]'
+    + '  Size: --compact --compress'
+    + '  Host: --roblox'
+    + '  Hardening: --control-flow --anti-hook --anti-dumper --anti-constant'
+    + '  VM: --visible-vm'
+    + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions');
   if (path.resolve(input) === path.resolve(output)) throw new Error('Input and output must be different files.');
   const options = {};
   if (flags.includes('--roblox')) options.robloxMode = true;
   if (flags.includes('--compact')) options.compact = true;
+  if (flags.includes('--compress')) options.compress = true;
   if (flags.includes('--control-flow')) options.controlFlow = true;
   if (flags.includes('--anti-hook')) options.antiHook = true;
   if (flags.includes('--anti-dumper')) options.antiDumper = true;

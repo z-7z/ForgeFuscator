@@ -20,8 +20,9 @@ npm start
 - VM Field Renaming: تغيير أسماء حقول VM الداخلية عشوائيًا؛ مفعّل افتراضيًا. إعادة تسمية المتغيرات المحلية وإزالة التعليقات والإخراج بسطر واحد ثابتة.
 - Roblox Mode: يمنع الاعتماد على loadstring وsetfenv وgetfenv ويعطّل ما لا يعمل على مضيفات Roblox؛ مناسب للبيئات المقيدة.
 - Compact Output: يصغّر الناتج عبر تقليص المناطق الوهمية ومشاركة مفكك رموز واحد؛ التشفير ChaCha20-Poly1305 ومفاتيحه كما هي دون أي تغيير.
+- Compress Output: ضغط LZSS لكل منطقة مختومة قبل تشفيرها، وفك الضغط داخل السكربت بعد نجاح فحص Poly1305؛ الناتج يصغر كثيرًا والتشفير ومفاتيحه دون أي تغيير.
 - Anti Dumper: حارس توقيت يمحو كل الأظرفة والمفاتيح إذا تجاوز التنفيذ مدته المتوقعة (إيقاف debugger أو dumper)، ومحو كامل عند كل مسار خطأ.
-- Anti Constant: إخفاء ثوابت النصوص من bytecode بمفاتيح XOR عشوائية لكل نص؛ Dumper الثوابت لا يرى نصوصًا مقروءة.
+- Anti Constant: إخفاء ثوابت النصوص من bytecode بسلسلة جمع موقعي وXOR بمفتاح متعدد البايتات عشوائي لكل نص؛ Dumper الثوابت لا يرى نصوصًا مقروءة.
 - اشتقاق المفتاح صار دائرة عمليات عشوائية لكل بناء؛ عكس بناء واحد لا يفك أي بناء آخر، ولا توجد خوارزمية ثابتة يمكن إعادة تنفيذها خارجيًا.
 
 ## التشفير والمفاتيح
@@ -34,7 +35,7 @@ ChaCha20-Poly1305 حقيقي باستخدام node:crypto للتشفير، وف�
 
 ```sh
 node cli.js examples/demo.luau protected.luau --roblox --compact
-# الأعلام: --roblox --compact --control-flow --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
+# الأعلام: --roblox --compact --compress --control-flow --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
 npm test
 ```
 
