@@ -160,7 +160,7 @@ function obfuscate(source, options) {
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
-  const chunkTarget = config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12);
+  const chunkTarget = (config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (randomBytes(1)[0] % 4) : 0);
   const timerThreshold = config.antiDumper ? 2 + (randomBytes(1)[0] % 4) : 0;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
@@ -285,8 +285,14 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
 if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
-  while (chunks.length < chunkTarget) chunks.push('function() return "" end');
-  for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = 'function() return "" end';
+  const makeFiller = () => {
+    if (!config.decoys) return 'function() return "" end';
+    const junk = randomBytes(40 + (randomBytes(1)[0] % 41));
+    const wrongLen = junk.length + 1 + (randomBytes(1)[0] % 17);
+    return `function() local b=${luaStr(junk)} if #b~=${wrongLen} then error("${runtimeError('E53', 'Integrity check failed')}",0) end return b end`;
+  };
+  while (chunks.length < chunkTarget) chunks.push(makeFiller());
+  for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = makeFiller();
   const chunkTable = chunks.join(',');
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]

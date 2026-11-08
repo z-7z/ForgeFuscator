@@ -1,4 +1,11 @@
-const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, compress: false });
+const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, compress: false, decoys: false });
+// Ready-made option bundles. Every value must be a known boolean option;
+// presets never change defaults and are applied only when explicitly selected.
+const PRESETS = Object.freeze({
+  balanced: Object.freeze({ controlFlow: true, antiDumper: true, antiConstant: true, compact: true, compress: true }),
+  max: Object.freeze({ controlFlow: true, antiHook: true, antiDumper: true, antiConstant: true, sensitiveProfiles: true, decoys: true, compact: true, compress: true }),
+  roblox: Object.freeze({ robloxMode: true, antiDumper: true, antiConstant: true, decoys: true, compact: true, compress: true })
+});
 function normalizeOptions(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Options must be an object.');
   for (const [key, value] of Object.entries(options)) {
@@ -7,4 +14,4 @@ function normalizeOptions(options = {}) {
   }
   return { ...defaults, ...options };
 }
-module.exports = { defaults, normalizeOptions };
+module.exports = { defaults, normalizeOptions, PRESETS };
