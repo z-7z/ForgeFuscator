@@ -1,4 +1,5 @@
 name: CI
+# retrigger: toolchain install flaked on the previous run
 on:
   push:
   pull_request:
