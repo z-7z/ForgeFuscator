@@ -42,8 +42,8 @@ test('robloxMode overrides hidden VM, hybrid and sensitive region requests', () 
 test('compact output is smaller than regular output and still executes', () => {
   const source = 'local names={"a","b","c"}local total=0;for i,n in names do total+=i+#n end;print(total)';
   const expected = run(source).stdout;
-  const regular = obfuscate(source);
-  const compact = obfuscate(source, { compact: true });
+  const regular = obfuscate(source, { seed: 'compact-size' });
+  const compact = obfuscate(source, { seed: 'compact-size', compact: true });
   const regularBytes = Buffer.byteLength(regular);
   const compactBytes = Buffer.byteLength(compact);
   assert.ok(compactBytes < regularBytes, 'compact output (' + compactBytes + ' bytes) should be smaller than regular output (' + regularBytes + ' bytes)');
