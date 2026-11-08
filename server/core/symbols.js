@@ -1,4 +1,4 @@
-const { randomInt } = require('node:crypto');
+const { randomInt } = require('./rng'); // deterministic under --seed, CSPRNG otherwise
 
 // DockFuscate symbols layer v3.1 — private "soup" representation.
 // AEAD provides integrity; this layer only keeps load-time secrecy.

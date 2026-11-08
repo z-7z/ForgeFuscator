@@ -1,4 +1,4 @@
-const { randomInt } = require('node:crypto');
+const { randomInt } = require('./rng'); // deterministic under --seed, CSPRNG otherwise
 
 // DockFuscate constants layer — numeric vault.
 // Second disguise layer: hides literal numbers in the scaffold behind

@@ -1,4 +1,4 @@
-const { randomInt } = require('node:crypto');
+const { randomInt } = require('./rng'); // deterministic under --seed, CSPRNG otherwise
 
 // Scatter layer: split plain string literals into two concatenated
 // fragments so no target string appears as a single contiguous constant

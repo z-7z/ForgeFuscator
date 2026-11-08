@@ -1,4 +1,4 @@
-const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, controlFlowPartial: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, stringSplit: false, compress: false, decoys: false, bogusFlow: false });
+const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, controlFlowPartial: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, stringSplit: false, compress: false, decoys: false, bogusFlow: false, seed: null });
 // Ready-made option bundles. Every value must be a known boolean option;
 // presets never change defaults and are applied only when explicitly selected.
 const PRESETS = Object.freeze({
@@ -9,6 +9,11 @@ const PRESETS = Object.freeze({
 function normalizeOptions(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Options must be an object.');
   for (const [key, value] of Object.entries(options)) {
+    if (key === 'seed') {
+      if (value !== null && typeof value !== 'string' && typeof value !== 'number') throw new Error('Option seed must be a string, number or null.');
+      if (value !== null && (String(value).length === 0 || String(value).length > 64)) throw new Error('Option seed must be 1 to 64 characters.');
+      continue;
+    }
     if (!Object.hasOwn(defaults, key)) throw new Error('Unknown option: ' + key);
     if (typeof value !== 'boolean') throw new Error('Option must be boolean: ' + key);
   }

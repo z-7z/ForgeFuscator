@@ -96,6 +96,13 @@ function apiOptions(){
   const o=S.opts||{};
   return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial};
 }
+function renderStats(ms){
+  let el=document.getElementById("outStats");
+  if(!el){el=document.createElement("div");el.id="outStats";el.style.cssText="margin:4px 0 2px;font:12px/1.5 system-ui,sans-serif;color:#9aa0b0;display:flex;gap:14px;flex-wrap:wrap";$("#outText").parentNode.insertBefore(el,$("#outText"))}
+  const o=apiOptions();const layers=Object.values(o).filter(v=>v===true).length;
+  const kb=(new Blob([outText]).size/1024).toFixed(1);
+  el.innerHTML="<span>Size: "+kb+" KB</span><span>Build time: "+Math.round(ms)+" ms</span><span>Layers: "+layers+"</span>";
+}
 
 ta.addEventListener("input",()=>{const f=cur();if(!f)return;f.content=ta.value;dirty.add(f.id);render();drawTabs();persist()});
 ta.addEventListener("scroll",syncScroll);
@@ -162,13 +169,14 @@ $("#optFormat").value=S.fmt;$("#optFormat").onchange=e=>{S.fmt=e.target.value;pe
 async function run(){
   const b=$("#runBtn"),bar=$("#bar"),fill=bar.firstElementChild,f=cur();b.className="primary";
   if(!f||!f.content.trim()){b.textContent="Nothing to obfuscate";b.classList.add("err");setTimeout(()=>{b.textContent="Obfuscate";b.className="primary"},1800);return}
+  const t0=performance.now();
   b.disabled=true;bar.classList.add("on");fill.style.width="18%";b.textContent="Connecting...";
   try{
     const response=await fetch("/api/obfuscate",{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({source:f.content,options:apiOptions()})});
     fill.style.width="72%";b.textContent="Processing...";
     const data=await response.json().catch(()=>({}));
     if(!response.ok||typeof data.code!=="string")throw new Error(data.error||"Obfuscation request failed.");
-    outText=data.code;$("#outText").textContent=outText;fill.style.width="100%";b.disabled=false;b.textContent="Done";b.classList.add("ok");toast(data.manifest?"Obfuscated, signed and manifested":data.signature?"Obfuscated and signed":"Obfuscated successfully");
+    outText=data.code;$("#outText").textContent=outText;fill.style.width="100%";renderStats(performance.now()-t0);b.disabled=false;b.textContent="Done";b.classList.add("ok");toast(data.manifest?"Obfuscated, signed and manifested":data.signature?"Obfuscated and signed":"Obfuscated successfully");
     setTimeout(()=>{b.textContent="Obfuscate";b.className="primary";bar.classList.remove("on");fill.style.width="0"},1600);
   }catch(error){
     b.disabled=false;b.textContent="Failed";b.classList.add("err");bar.classList.remove("on");fill.style.width="0";$("#outText").textContent=error.message||"Obfuscation request failed.";toast(error.message||"Obfuscation failed");
