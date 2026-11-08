@@ -4,13 +4,20 @@ on:
   pull_request:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
+      - name: Restore toolchain cache
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: toolchain-${{ runner.os }}-${{ hashFiles('toolchain.json') }}
       - name: Install toolchain (Luau + darklua, SHA-256 verified)
+        if: steps.tools.outputs.cache-hit != 'true'
         run: npm run setup
       - name: Test suite (run 1)
         run: npm test

@@ -4,8 +4,8 @@ const { randomBytes } = require('node:crypto');
 // attacker who reverses one build learns nothing reusable about the next.
 // evaluateCircuit (Node) and emitCircuitSource (Luau) must stay in exact
 // numeric parity: every op works on 0-255 bytes with %256 arithmetic.
-const OP_COUNT_MIN = 26;
-const OP_COUNT_SPAN = 15;
+const OP_COUNT_MIN = 52;
+const OP_COUNT_SPAN = 29;
 function generateKeyCircuit() {
   const opCount = OP_COUNT_MIN + (randomBytes(1)[0] % OP_COUNT_SPAN);
   const ops = [];

@@ -23,7 +23,9 @@ npm start
 - Compress Output: ضغط LZSS لكل منطقة مختومة قبل تشفيرها، وفك الضغط داخل السكربت بعد نجاح فحص Poly1305؛ الناتج يصغر كثيرًا والتشفير ومفاتيحه دون أي تغيير.
 - Anti Dumper: حارس توقيت يمحو كل الأظرفة والمفاتيح إذا تجاوز التنفيذ مدته المتوقعة (إيقاف debugger أو dumper)، ومحو كامل عند كل مسار خطأ.
 - Anti Constant: إخفاء ثوابت النصوص من bytecode بسلسلة جمع موقعي وXOR بمفتاح متعدد البايتات عشوائي لكل نص؛ Dumper الثوابت لا يرى نصوصًا مقروءة.
-- اشتقاق المفتاح صار دائرة عمليات عشوائية لكل بناء؛ عكس بناء واحد لا يفك أي بناء آخر، ولا توجد خوارزمية ثابتة يمكن إعادة تنفيذها خارجيًا.
+- Decoy Regions: مناطق وهمية إضافية تشبه الأظرفة الحقيقية؛ ترفع خطأ السلامة E53 إذا استُدعيت مباشرة من Dumper، وحجمها أكبر قليلًا ولا تؤثر على التنفيذ الطبيعي.
+- Presets: مجموعات جاهزة — balanced (توازن الحجم والحماية)، max (أقصى حماية)، roblox (مضيفات Roblox المقيدة) — عبر --preset في CLI وأزرار سريعة في الواجهة.
+- اشتقاق المفتاح صار دائرة عمليات عشوائية لكل بناء (52–80 عملية)؛ عكس بناء واحد لا يفك أي بناء آخر، ولا توجد خوارزمية ثابتة يمكن إعادة تنفيذها خارجيًا.
 
 ## التشفير والمفاتيح
 
@@ -35,7 +37,8 @@ ChaCha20-Poly1305 حقيقي باستخدام node:crypto للتشفير، وف�
 
 ```sh
 node cli.js examples/demo.luau protected.luau --roblox --compact
-# الأعلام: --roblox --compact --compress --control-flow --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
+# الأعلام: --roblox --compact --compress --decoys --control-flow --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
+# مجموعات جاهزة: node cli.js input.luau output.luau --preset balanced|max|roblox
 npm test
 ```
 

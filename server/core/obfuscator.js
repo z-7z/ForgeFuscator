@@ -160,7 +160,7 @@ function obfuscate(source, options) {
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = getAeadDecoder();
   const chunks = [];
-  const chunkTarget = config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12);
+  const chunkTarget = (config.compact ? 3 + (randomBytes(1)[0] % 3) : 5 + (randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (randomBytes(1)[0] % 4) : 0);
   const timerThreshold = config.antiDumper ? 2 + (randomBytes(1)[0] % 4) : 0;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
@@ -218,7 +218,7 @@ function obfuscate(source, options) {
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
     const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
-if not ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
+if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
     const rendered = `function()
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 local ${names.ciphertext}=${values[0]}
@@ -229,7 +229,7 @@ ${pieces.assemble}
 ${decryptCall}
 ${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
 reconstructedKey=nil
-${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
 local result=${names.plaintext}
 ${names.plaintext}=nil
@@ -285,8 +285,14 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
 if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
-  while (chunks.length < chunkTarget) chunks.push('function() return "" end');
-  for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = 'function() return "" end';
+  const makeFiller = () => {
+    if (!config.decoys) return 'function() return "" end';
+    const junk = randomBytes(40 + (randomBytes(1)[0] % 41));
+    const wrongLen = junk.length + 1 + (randomBytes(1)[0] % 17);
+    return `function() local b=${luaStr(junk)} if #b~=${wrongLen} then error("${runtimeError('E53', 'Integrity check failed')}",0) end return b end`;
+  };
+  while (chunks.length < chunkTarget) chunks.push(makeFiller());
+  for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = makeFiller();
   const chunkTable = chunks.join(',');
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
@@ -328,7 +334,7 @@ chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]
 if type(read)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 ${runtimeNames.chunks}[index]=nil
-local bytes=read()
+local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end
 ${checkpoint}
 if type(bytes)~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 return bytes
