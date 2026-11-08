@@ -42,8 +42,8 @@ test('decoys build runs and prints the same output', () => {
 });
 test('decoys build is larger than the plain build', () => {
   const source = 'print("size-check")';
-  const plain = obfuscate(source, {});
-  const withDecoys = obfuscate(source, { decoys: true });
+  const plain = obfuscate(source, { seed: 'size-check' });
+  const withDecoys = obfuscate(source, { seed: 'size-check', decoys: true });
   assert.ok(withDecoys.length > plain.length);
 });
 test('decoys with compress still runs', () => {
@@ -56,4 +56,23 @@ test('key circuit uses at least 64 ops', () => {
 test('roblox preset builds and runs with no loadstring', () => {
   const code = assertRuns('print("preset-roblox")', PRESETS.roblox);
   assert.equal(code.includes('loadstring'), false);
+});
+test('antiEnvProbe is validated and defaults to off', () => {
+  assert.equal(normalizeOptions({}).antiEnvProbe, false);
+  assert.equal(normalizeOptions({ antiEnvProbe: true }).antiEnvProbe, true);
+  assert.throws(() => normalizeOptions({ antiEnvProbe: 'yes' }), /boolean/);
+});
+test('antiEnvProbe build runs and prints the same output', () => {
+  assertRuns('print("anti-env-probe")', { antiEnvProbe: true });
+});
+test('large builds adopt the compact size policy', () => {
+  const { applyPerformancePolicy } = require('../server/core/performance-policy');
+  const large = applyPerformancePolicy({ compact: false, compress: false, controlFlow: true }, 200 * 1024);
+  assert.equal(large.compact, true);
+  assert.equal(large.compress, true);
+  assert.equal(large.controlFlow, false);
+  const small = applyPerformancePolicy({ compact: false, compress: false, controlFlow: true }, 1024);
+  assert.equal(small.compact, false);
+  assert.equal(small.compress, false);
+  assert.equal(small.controlFlow, true);
 });
