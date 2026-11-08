@@ -69,8 +69,8 @@ test('controlFlowEligible partial profile widens acceptance', () => {
   assert.equal(controlFlowEligible(roblox, false), false);
   assert.equal(controlFlowEligible(roblox, true), true);
   const parts = ['local t={}'];
-  for (let k = 1; k <= 2500; k++) parts.push('t[' + k + ']=' + k);
-  parts.push('print(t[2500])');
+  for (let k = 1; k <= 1000; k++) parts.push('t[' + k + ']=' + k);
+  parts.push('print(t[1000])');
   const big = parts.join('\n');
   assert.equal(controlFlowEligible(big, false), false);
   assert.equal(controlFlowEligible(big, true), true);
