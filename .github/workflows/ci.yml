@@ -20,8 +20,21 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         run: npm run setup
       - name: Test suite (run 1)
-        run: npm test
+        run: npm test 2>&1 | tee run1.log
       - name: Test suite (run 2)
-        run: npm test
+        run: npm test 2>&1 | tee run2.log
       - name: Test suite (run 3)
-        run: npm test
+        run: npm test 2>&1 | tee run3.log
+      - name: Publish failing tests to the run summary
+        if: failure()
+        run: |
+          echo "## Failing tests (auto-extracted)" >> "$GITHUB_STEP_SUMMARY"
+          for f in run1.log run2.log run3.log; do
+            if [ -f "$f" ]; then
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "### $f" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              grep -A 40 'failing tests:' "$f" >> "$GITHUB_STEP_SUMMARY" || echo '(this suite run passed)' >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done

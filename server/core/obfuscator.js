@@ -269,7 +269,7 @@ function obfuscate(source, options) {
     if (innerInfo !== null) {
       const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
       const inner = encrypt(contentBytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V2'));
-      contentBytes = Buffer.concat([inner.nonce, inner.tag, inner.ciphertext]);
+      contentBytes = Buffer.concat([inner.tag, inner.nonce, inner.ciphertext]);
     }
     const envelope = encrypt(contentBytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
