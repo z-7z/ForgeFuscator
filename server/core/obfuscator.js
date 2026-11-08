@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomBytes, hkdfSync, createHash } = require('node:crypto');
 const buildRng = require('./rng');
+const { compileVmProgram, buildProfile, serializeProgram, emitVmSource } = require('./custom-vm');
 const { spawnSync } = require('node:child_process');
 const { compile } = require('./compiler');
 const { encrypt, luaStr } = require('./serializer');
@@ -150,7 +151,21 @@ function obfuscate(source, options) {
   if (applyAntiConstant) compileSource = maskStringConstants(compileSource);
   let bytecode;
   let controlFlowNote = null;
-  if (config.controlFlow && !hybrid && controlFlowEligible(source, config.controlFlowPartial)) {
+  // Random VM: sources inside the supported subset are recompiled into a
+  // per-build randomized bytecode VM (shuffled opcodes, masked encoding,
+  // random register file, randomized dispatch order). Anything outside
+  // the subset falls back to the normal pipeline unchanged.
+  let vmApplied = false;
+  if (config.randomVM && !hybrid && sourceBytes <= 64 * 1024) {
+    const vmProgram = compileVmProgram(source);
+    if (vmProgram !== null) {
+      const vmProfile = buildProfile(buildRng);
+      compileSource = emitVmSource(serializeProgram(vmProgram, vmProfile), vmProfile, vmProgram.varCount);
+      bytecode = compile(compileSource);
+      vmApplied = true;
+    } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: source outside the supported VM subset');
+  }
+  if (config.controlFlow && !hybrid && !vmApplied && controlFlowEligible(source, config.controlFlowPartial)) {
     let flattened = null;
     try {
       flattened = flatten(compileSource, {
@@ -176,8 +191,8 @@ function obfuscate(source, options) {
     }
     if (controlFlowNote !== null && DEBUG_RUNTIME_ERRORS) console.warn(`[obfuscator] controlFlow fallback: ${controlFlowNote}`);
   } else {
-    if (config.controlFlow && !hybrid && DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] controlFlow skipped for compatibility-sensitive Luau source');
-    bytecode = compile(compileSource);
+    if (config.controlFlow && !hybrid && !vmApplied && DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] controlFlow skipped for compatibility-sensitive Luau source');
+    if (!vmApplied) bytecode = compile(compileSource);
   }
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = getAeadDecoder();
@@ -226,13 +241,24 @@ function obfuscate(source, options) {
   function seal(bytes, role) {
     const symbols = sharedSymbols || createSymbols();
     const ordinal = usedChunkSlots.size;
-    const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
-    const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
     const isDerivedPayload = isPayload && internalDecoderReady;
+    // Optional second AEAD layer (doubleEncryption): payload bytes are first
+    // sealed with an independently HKDF-derived key, then the whole inner
+    // envelope goes through the normal seal pipeline. Both keys stay
+    // CSPRNG-derived; ChaCha20-Poly1305 and Poly1305 themselves untouched.
+    const innerInfo = (config.doubleEncryption && isDerivedPayload) ? Buffer.from('LUAU-DOUBLE-V1:' + role + ':' + ordinal + ':' + bytes.length) : null;
+    let sealBytes = bytes;
+    if (innerInfo !== null) {
+      const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
+      const inner = encrypt(bytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V1'));
+      sealBytes = Buffer.concat([inner.tag, inner.nonce, inner.ciphertext]);
+    }
+    const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + sealBytes.length + ":");
+    const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const chunkInfo = Buffer.from(buildID + ':' + role + ':' + ordinal + ':' + bytes.length);
     const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
-    const plainBytes = config.antiTamper ? Buffer.concat([header, bytes]) : bytes;
+    const plainBytes = config.antiTamper ? Buffer.concat([header, sealBytes]) : sealBytes;
     const envelope = encrypt(config.compress ? compressBytes(plainBytes) : plainBytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
     const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
@@ -253,9 +279,17 @@ ${decryptCall}
 ${config.bogusFlow ? `if string.len(${names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
 reconstructedKey=nil
-${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${config.antiTamper ? `if #${names.plaintext}~=${header.length + sealBytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
-local result=${names.plaintext}
+${innerInfo !== null ? `local innerTag=string.sub(${names.plaintext},1,16)
+local innerNonce=string.sub(${names.plaintext},17,28)
+local innerCt=string.sub(${names.plaintext},29)
+local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
+local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,"LUAU-DOUBLE-V1") end)
+if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=innerPlain
+innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
+` : ''}local result=${names.plaintext}
 ${names.plaintext}=nil
 ${names.ciphertext}=nil
 ${names.nonce}=nil

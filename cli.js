@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--seed', '--watch', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   let presetName = null;
@@ -27,7 +27,7 @@ try {
     + '  Presets: --preset balanced|max|roblox'
     + '  Size: --compact --compress --decoys'
     + '  Host: --roblox'
-    + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-dumper --anti-constant --bogus-flow --string-split'
+    + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-dumper --anti-constant --bogus-flow --string-split --random-vm --double-encrypt'
     + '  VM: --visible-vm'
     + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions'
     + '  Repro: --seed <value> --watch');
@@ -44,6 +44,8 @@ try {
   if (flags.includes('--bogus-flow')) options.bogusFlow = true;
   if (flags.includes('--control-flow-partial')) options.controlFlowPartial = true;
   if (flags.includes('--string-split')) options.stringSplit = true;
+  if (flags.includes('--random-vm')) options.randomVM = true;
+  if (flags.includes('--double-encrypt')) options.doubleEncryption = true;
   if (seedValue !== null) options.seed = seedValue;
   if (flags.includes('--visible-vm')) options.hideVM = false;
   if (flags.includes('--no-anti-tamper')) options.antiTamper = false;
