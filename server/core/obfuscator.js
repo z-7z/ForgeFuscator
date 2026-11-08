@@ -253,19 +253,25 @@ function obfuscate(source, options) {
     // sealed with an independently HKDF-derived key, then the whole inner
     // envelope goes through the normal seal pipeline. Both keys stay
     // CSPRNG-derived; ChaCha20-Poly1305 and Poly1305 themselves untouched.
-    const innerInfo = (config.doubleEncryption && isDerivedPayload) ? Buffer.from('LUAU-DOUBLE-V1:' + role + ':' + ordinal + ':' + bytes.length) : null;
-    let sealBytes = bytes;
-    if (innerInfo !== null) {
-      const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
-      const inner = encrypt(bytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V1'));
-      sealBytes = Buffer.concat([inner.tag, inner.nonce, inner.ciphertext]);
-    }
-    const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + sealBytes.length + ":");
-    const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
+    const innerInfo = (config.doubleEncryption && isDerivedPayload) ? Buffer.from('LUAU-DOUBLE-V2:' + role + ':' + ordinal + ':' + bytes.length) : null;
+    const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
+    const aad = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":" + randomBytes(8).toString('hex'));
     const chunkInfo = Buffer.from(buildID + ':' + role + ':' + ordinal + ':' + bytes.length);
     const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
-    const plainBytes = config.antiTamper ? Buffer.concat([header, sealBytes]) : sealBytes;
-    const envelope = encrypt(config.compress ? compressBytes(plainBytes) : plainBytes, chunkKey, undefined, aad);
+    const plainBytes = config.antiTamper ? Buffer.concat([header, bytes]) : bytes;
+    // v3.11: compress first, then the optional inner AEAD layer wraps the
+    // compressed bytes, then the outer envelope seals the result. The inner
+    // layer costs a fixed 28 bytes per chunk instead of turning the
+    // compressed payload into incompressible ciphertext. Both keys are
+    // independently HKDF-derived; ChaCha20-Poly1305 and Poly1305 are
+    // untouched (rule 1).
+    let contentBytes = config.compress ? compressBytes(plainBytes) : plainBytes;
+    if (innerInfo !== null) {
+      const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
+      const inner = encrypt(contentBytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V2'));
+      contentBytes = Buffer.concat([inner.nonce, inner.tag, inner.ciphertext]);
+    }
+    const envelope = encrypt(contentBytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
     const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
@@ -283,19 +289,19 @@ ${pieces.assemble}
 ${config.bogusFlow ? `if string.len(${names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${decryptCall}
 ${config.bogusFlow ? `if string.len(${names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
-${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
-reconstructedKey=nil
-${config.antiTamper ? `if #${names.plaintext}~=${header.length + sealBytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
 ${innerInfo !== null ? `local innerTag=string.sub(${names.plaintext},1,16)
 local innerNonce=string.sub(${names.plaintext},17,28)
 local innerCt=string.sub(${names.plaintext},29)
 local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
-local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,"LUAU-DOUBLE-V1") end)
+local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,"LUAU-DOUBLE-V2") end)
 if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=innerPlain
 innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
-` : ''}local result=${names.plaintext}
+` : ''}${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
+reconstructedKey=nil
+${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
+local result=${names.plaintext}
 ${names.plaintext}=nil
 ${names.ciphertext}=nil
 ${names.nonce}=nil
