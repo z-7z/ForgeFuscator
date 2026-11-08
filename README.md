@@ -24,6 +24,7 @@ npm start
 - Anti Dumper: حارس توقيت يمحو كل الأظرفة والمفاتيح إذا تجاوز التنفيذ مدته المتوقعة (إيقاف debugger أو dumper)، ومحو كامل عند كل مسار خطأ.
 - Anti Constant: إخفاء ثوابت النصوص من bytecode بسلسلة جمع موقعي وXOR بمفتاح متعدد البايتات عشوائي لكل نص؛ Dumper الثوابت لا يرى نصوصًا مقروءة.
 - Decoy Regions: مناطق وهمية إضافية تشبه الأظرفة الحقيقية؛ ترفع خطأ السلامة E53 إذا استُدعيت مباشرة من Dumper، وحجمها أكبر قليلًا ولا تؤثر على التنفيذ الطبيعي.
+- Bogus Flow: فروع شرطية مستحيلة منطقيًا داخل الكود المولّد تكبّر خرائط الـ decompiler دون أي تأثير على التنفيذ؛ افتراضيًا معطل.
 - Presets: مجموعات جاهزة — balanced (توازن الحجم والحماية)، max (أقصى حماية)، roblox (مضيفات Roblox المقيدة) — عبر --preset في CLI وأزرار سريعة في الواجهة.
 - اشتقاق المفتاح صار دائرة عمليات عشوائية لكل بناء (52–80 عملية)؛ عكس بناء واحد لا يفك أي بناء آخر، ولا توجد خوارزمية ثابتة يمكن إعادة تنفيذها خارجيًا.
 
@@ -31,13 +32,15 @@ npm start
 
 ChaCha20-Poly1305 حقيقي باستخدام node:crypto للتشفير، وفك وتحقق في Luau دون loadstring. يولّد كل إخراج مفتاحًا عشوائيًا 256 بت وnonce عشوائيًا 96 بت وtag بطول 128 بت. AAD ثابت هو LUAU-VM:3. لا تُمرّر bytecode إلى VM إلا بعد التحقق من tag. استخدام ChaCha20-Poly1305 يحل محل قناع XOR السابق، وليس مجرد اسم جديد له.
 
+كل ظرف payload يُشفَّر بمفتاح فرعي مستقل مشتق عبر HKDF-SHA256 مع salt عشوائي لكل بناء، مربوط بالبناء والدور والترتيب وطول المحتوى؛ استخراج مفتاح ظرف واحد لا يفك أي ظرف آخر، والمفتاح الرئيسي لا يلمس البيانات ويُمحى بعد كل اشتقاق.
+
 المفتاح وnonce وtag موجودة في الناتج لكي يعمل بصورة مستقلة، وتُخفى أسماؤها وتُشوّش دوال فك التشفير؛ يمكن لمحلل يملك الناتج استخراج المفتاح أو النص المفكوك. لا توجد حماية مطلقة للمفاتيح داخل برنامج يعمل على جهاز الخصم. لا تضع أسرارًا خادمية في LuaU. فحص checksum ليس توقيعًا رقميًا ولا يمنع محللًا من تعديل wrapper؛ Poly1305 أيضًا لا يوفّر ضمانًا ضد شخص استخرج المفتاح.
 
 ## CLI والاختبارات
 
 ```sh
 node cli.js examples/demo.luau protected.luau --roblox --compact
-# الأعلام: --roblox --compact --compress --decoys --control-flow --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
+# الأعلام: --roblox --compact --compress --decoys --bogus-flow --control-flow --anti-hook --anti-dumper --anti-constant --visible-vm --no-anti-tamper --no-state-chain --no-lazy-regions
 # مجموعات جاهزة: node cli.js input.luau output.luau --preset balanced|max|roblox
 npm test
 ```

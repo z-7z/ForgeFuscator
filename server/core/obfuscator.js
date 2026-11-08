@@ -185,7 +185,7 @@ function obfuscate(source, options) {
   // does not help decrypt any other build.
   const keyCircuit = generateKeyCircuit();
   const payloadKey = evaluateCircuit(keyCircuit);
-  const chunkSalt = Buffer.from('LUAU-CHUNK-HKDF-v1');
+  const chunkSalt = Buffer.concat([Buffer.from('LUAU-CHUNK-HKDF-v2:'), randomBytes(16)]);
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
     const j = randomBytes(1)[0] % (i + 1);
@@ -208,7 +208,7 @@ function obfuscate(source, options) {
     const aad = Buffer.from(buildID + ":" + role + ":" + randomBytes(8).toString('hex'));
     const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
     const isDerivedPayload = isPayload && internalDecoderReady;
-    const chunkInfo = Buffer.from(buildID + ':' + ordinal);
+    const chunkInfo = Buffer.from(buildID + ':' + role + ':' + ordinal + ':' + bytes.length);
     const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
     const plainBytes = config.antiTamper ? Buffer.concat([header, bytes]) : bytes;
     const envelope = encrypt(config.compress ? compressBytes(plainBytes) : plainBytes, chunkKey, undefined, aad);
@@ -226,7 +226,9 @@ local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}
+${config.bogusFlow ? `if string.len(${names.aad})*0==${1 + (randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${decryptCall}
+${config.bogusFlow ? `if string.len(${names.plaintext})*0==${1 + (randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
@@ -337,6 +339,7 @@ ${runtimeNames.chunks}[index]=nil
 local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end
 ${checkpoint}
 if type(bytes)~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
+${config.bogusFlow ? `if string.len(bytes)*0==${1 + (randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 return bytes
 end
 local engine,settings
