@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--protection', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   let presetName = null;
@@ -10,6 +10,13 @@ try {
     presetName = args[presetIndex + 1];
     if (!presetName || presetName.startsWith('--')) throw new Error('--preset expects a name: balanced, max, roblox');
     args.splice(presetIndex, 2);
+  }
+  let protectionName = null;
+  const protectionIndex = args.indexOf('--protection');
+  if (protectionIndex !== -1) {
+    protectionName = args[protectionIndex + 1];
+    if (!protectionName || protectionName.startsWith('--')) throw new Error('--protection expects a level: fast, balanced, max, roblox');
+    args.splice(protectionIndex, 2);
   }
   let seedValue = null;
   const seedIndex = args.indexOf('--seed');
@@ -25,6 +32,7 @@ try {
   const [input, output, ...extra] = positional;
   if (!input || !output || extra.length) throw new Error('Usage: node cli.js input.luau output.luau [flags]'
     + '  Presets: --preset balanced|max|roblox'
+ + '  Protection: --protection fast|balanced|max|roblox (recommended)'
     + '  Size: --compact --compress --decoys'
     + '  Host: --roblox'
     + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-dumper --anti-constant --bogus-flow --string-split --random-vm --double-encrypt'
@@ -56,6 +64,7 @@ try {
     if (!Object.hasOwn(PRESETS, presetName)) throw new Error('Unknown preset: ' + presetName + ' (use: balanced, max, roblox)');
     Object.assign(options, PRESETS[presetName]);
   }
+  if (protectionName !== null) options.protection = protectionName;
   const buildOnce = (initial) => {
     const result = obfuscate(fs.readFileSync(input, 'utf8'), options);
     fs.writeFileSync(output, result, initial ? { flag: 'wx' } : {});
