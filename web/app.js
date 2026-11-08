@@ -29,6 +29,7 @@ const OPTS=[
 const SAMPLE=`type User = {\n    name: string,\n    score: number,\n}\n\nlocal function greet<T>(user: User): string\n    return \`Hello {user.name}\`\nend\n\nprint(greet({\n    name = "Odai",\n    score = 100,\n}))\n`;
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
   let S=store.get("luau-ide",null)||{files:[{id:1,name:"main.luau",content:SAMPLE}],open:[1],active:1,next:2,opts:{},fmt:"Single file",build:"",wrap:false,font:13};
+{const validOpts=new Set(OPTS.map(e=>e[0]));const saved=S.opts||{};for(const k of Object.keys(saved)){if(!validOpts.has(k))delete saved[k];else saved[k]=!!saved[k];}if(S.protection&&!["fast","balanced","max","roblox"].includes(S.protection))S.protection=null;}
 let dirty=new Set(),outText="",ta=$("#ta"),hl=$("#hl"),gut=$("#gutter");
 const cur=()=>S.files.find(f=>f.id===S.active);
 const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -100,7 +101,8 @@ function apiOptions(){
   const o=S.opts||{};
   if(S.protection){
     const explicit={protection:S.protection};
-    for(const k of Object.keys(o)) explicit[k]=o[k]!==undefined?!!o[k]:false;
+    const validOpts=new Set(OPTS.map(e=>e[0]));
+    for(const k of Object.keys(o)){if(!validOpts.has(k))continue;explicit[k]=o[k]!==undefined?!!o[k]:false;}
     if(S.watermark) explicit.watermark=S.watermark;
     return explicit;
   }
