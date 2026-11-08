@@ -88,7 +88,7 @@ function compileVmProgram(source) {
     if (!nameIdx.has(name)) { nameIdx.set(name, names.length); names.push(name); }
     return nameIdx.get(name);
   };
-  const pushGlobal = (name) => ops.push({ op: 'PUSH_GLOBAL', name, idx: internName(name) });
+  const pushGlobal = (name) => { if (KEYWORDS.has(name)) { failed = true; return; } ops.push({ op: 'PUSH_GLOBAL', name, idx: internName(name) }); };
   function parsePostfix() {
     if (failed) return;
     for (;;) {
@@ -285,8 +285,10 @@ function freshNames(count) {
   return out;
 }
 
-function emitVmSource(bytecode, profile, varCount) {
-  const names = freshNames(19);
+function emitVmSource(bytecode, profile, varCount, globalNames) {
+  const globals = globalNames || [];
+  let names;
+  do { names = freshNames(19); } while (globals.some(g => names.includes(g.name)));
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ntab = names[13], na = names[14];
@@ -305,7 +307,7 @@ function emitVmSource(bytecode, profile, varCount) {
     LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + nx + ']',
     STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + nx + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
-    PUSH_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nenv + '[' + ntab + '[' + nx + ']]',
+    PUSH_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nenv + '[' + nx + ']',
     INDEX_PROP: 'local ' + nx + '=' + nrb + '() ' + nst + '[' + nsp + ']=' + nst + '[' + nsp + '][' + ntab + '[' + nx + ']]',
     CALL: 'local ' + narg + '=' + nrb + '() local ' + nf + '=' + nst + '[' + nsp + '-' + narg + '] local ' + na + '=table.create(' + narg + ') for ' + nk + '=1,' + narg + ' do ' + na + '[' + nk + ']=' + nst + '[' + nsp + '-' + narg + '+' + nk + '] end ' + nsp + '=' + nsp + '-' + narg + ' ' + nst + '[' + nsp + ']=' + nf + '(table.unpack(' + na + ',1,' + narg + '))',
     METHOD_CALL: 'local ' + nx + '=' + nrb + '() local ' + narg + '=' + nrb + '() local ' + nrec + '=' + nst + '[' + nsp + '-' + narg + '] local ' + nf + '=' + nrec + '[' + ntab + '[' + nx + ']] local ' + na + '=table.create(' + narg + '+1) ' + na + '[1]=' + nrec + ' for ' + nk + '=1,' + narg + ' do ' + na + '[' + nk + '+1]=' + nst + '[' + nsp + '-' + narg + '+' + nk + '] end ' + nsp + '=' + nsp + '-' + narg + ' ' + nst + '[' + nsp + ']=' + nf + '(table.unpack(' + na + ',1,' + narg + '+1))',
@@ -326,7 +328,8 @@ function emitVmSource(bytecode, profile, varCount) {
     chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
   }
   chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-  const prelude = 'local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.mask + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + ntab + '={} local ' + nenv + '=getfenv() or _G local function ' + nrb + '() local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),' + nm + ') ' + npc + '=' + npc + '+1 return ' + nx + ' end do local ' + nk + '=' + nrb + '() for ' + nx + '=1,' + nk + ' do local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + ny + '=1,' + nlen + ' do ' + ns + '=' + ns + '..string.char(' + nrb + '()) end ' + ntab + '[' + nx + ']=' + ns + ' end end';
+  const globalPrefix = 'local ' + nenv + '={}' + globals.map(g => ' ' + nenv + '[' + g.idx + ']=' + g.name).join('');
+  const prelude = globalPrefix + ' local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.mask + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + ntab + '={} local function ' + nrb + '() local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),' + nm + ') ' + npc + '=' + npc + '+1 return ' + nx + ' end do local ' + nk + '=' + nrb + '() for ' + nx + '=1,' + nk + ' do local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + ny + '=1,' + nlen + ' do ' + ns + '=' + ns + '..string.char(' + nrb + '()) end ' + ntab + '[' + nx + ']=' + ns + ' end end';
   return prelude + ' while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 

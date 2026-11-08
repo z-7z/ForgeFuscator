@@ -67,10 +67,13 @@ test('VM emitted interpreter is single-line Luau source', () => {
   assert.ok(source.includes('while true do'));
   assert.ok(source.includes('bit32.bxor'));
 });
-test('VM emitted interpreter resolves globals via getfenv, not bare _G (v3.12.2)', () => {
-  const program = compileVmProgram('print(1)');
+test('VM emitted interpreter resolves globals via literal references, not _G or getfenv (v3.12.3)', () => {
+  const program = compileVmProgram('print(math.floor(2.5))');
   const profile = buildProfile(rng);
-  const src = emitVmSource(serializeProgram(program, profile), profile, program.varCount);
+  const globals = program.ops.filter(o => o.op === 'PUSH_GLOBAL').map(o => ({ idx: o.idx, name: o.name }));
+  const src = emitVmSource(serializeProgram(program, profile), profile, program.varCount, globals);
+  assert.ok(!src.includes('getfenv'));
   assert.ok(!src.includes(']=_G['));
-  assert.ok(src.includes('getfenv()'));
+  assert.ok(src.includes('=math'));
+  assert.ok(src.includes('=print'));
 });
