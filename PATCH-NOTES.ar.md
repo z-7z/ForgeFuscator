@@ -49,6 +49,16 @@ Roblox APIs وnative `__namecall` تحتاج اختبارًا داخل المض�
 لا يمكن ضمان إخفاء VM تمامًا أو منع اعتراض `loadstring` وفك التشفير على جهاز يملكه المحلل. لم تُضف حماية ضد كل أدوات التحليل ولا وعد بتكافؤ Luraph/Prometheus.
 
 
+## v3.10 — مستويات الحماية
+
+- خيار واحد بدل 15: **`protection: 'fast' | 'balanced' | 'max' | 'roblox'`** (افتراضيًا معطل — قاعدة 3)، وفي CLI: `--protection <level>`:
+  - **fast**: compact + compress — أصغر ناتج وأسرع بناء مع الأساسيات الافتراضية.
+  - **balanced**: تشويش التدفق + antiDumper + antiConstant + compact + compress + antiEnvProbe.
+  - **max**: طبقات balanced + stringSplit + decoys + bogusFlow + antiHook + sensitiveProfiles + randomVM + doubleEncryption + antiEnvProbe.
+  - **roblox**: نمط roblox + antiDumper + antiConstant + decoys + compact + compress + antiEnvProbe.
+- أي خيار صريح يتجاوز قيمة المستوى — كل الخيارات المتقدمة ما زالت متاحة كما هي (توافق كامل مع السكربتات الحالية).
+- المستويات تفعّل طبقات تشويش فقط؛ ChaCha20-Poly1305 وHKDF وPoly1305 لم تُلمس (قاعدة 1).
+
 ## v3.9 — سياسة حجم الملفات الكبيرة + Anti Environment Probe
 
 - **إصلاح تضخم الحجم للملفات الكبيرة** (ملف 150KB كان ناتجه ~1.3MB): (1) تمثيل النصوص المشفّرة داخل الناتج بهروب أدنى بدل هروب رقمي لكل بايت — المحتوى والقيم المشفّرة كما هي، الشكل فقط؛ (2) سياسة حجم جديدة: المصادر ≥128KB تُبنى تلقائيًا بـ compact (مُفكّك رموز واحد مشترك لكل الأظرفة) وcompress (ضغط LZSS قبل الختم). ChaCha20-Poly1305 وHKDF-SHA256 وPoly1305 لم تُلمس إطلاقًا (قاعدة 1).
