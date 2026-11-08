@@ -82,3 +82,15 @@ test('cli accepts --random-vm and --double-encrypt', () => {
     assert.ok(!code.includes(String.fromCharCode(10)));
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+test('doubleEncryption adds bounded overhead instead of doubling the artifact', () => {
+  const source = 'print("double-size")';
+  const plain = obfuscate(source, { seed: 'double-size', compress: true });
+  const doubled = obfuscate(source, { seed: 'double-size', compress: true, doubleEncryption: true });
+  assert.ok(doubled.length < plain.length * 1.2, 'double artifact should stay within 20% of the single-layer build (got ' + doubled.length + ' vs ' + plain.length + ')');
+});
+test('doubleEncryption with compress still runs after the v2 reorder', () => {
+  const code = obfuscate('print("double-compress-v2")', { doubleEncryption: true, compress: true });
+  const result = run(code);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'double-compress-v2\n');
+});
