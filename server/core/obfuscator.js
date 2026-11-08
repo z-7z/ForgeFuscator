@@ -15,6 +15,7 @@ const { regionPolicy } = require('./region-policy');
 const { applyPerformancePolicy } = require('./performance-policy');
 const { generateKeyCircuit, evaluateCircuit, emitCircuitSource } = require('./key-circuit');
 const { maskStringConstants } = require('./anti-constant');
+const { compressBytes, emitInflateSource } = require('./compress');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -169,6 +170,7 @@ function obfuscate(source, options) {
   const runtimeNames = {
     take: `q_${createSymbols().name}`,
     timer: `t_${createSymbols().name}`,
+    inflate: `z_${createSymbols().name}`,
     kdf: `r_${createSymbols().name}`,
     derived: `p_${createSymbols().name}`,
     chunks: `c_${createSymbols().name}`,
@@ -208,7 +210,8 @@ function obfuscate(source, options) {
     const isDerivedPayload = isPayload && internalDecoderReady;
     const chunkInfo = Buffer.from(buildID + ':' + ordinal);
     const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
-    const envelope = encrypt(config.antiTamper ? Buffer.concat([header, bytes]) : bytes, chunkKey, undefined, aad);
+    const plainBytes = config.antiTamper ? Buffer.concat([header, bytes]) : bytes;
+    const envelope = encrypt(config.compress ? compressBytes(plainBytes) : plainBytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
     const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
@@ -224,6 +227,7 @@ local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}
 ${decryptCall}
+${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
 reconstructedKey=nil
 ${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
@@ -298,6 +302,7 @@ local environment=setmetatable({},{__index=host,__newindex=host})
 local ${runtimeNames.timer}=os.clock()
 ${leaseGate}
 ${sharedSymbols ? sharedSymbols.decoder + '\n' : ''}  local ${decoderName}=(function() ${embeddedDecoder} end)()
+${config.compress ? `local ${runtimeNames.inflate}=(function() ${emitInflateSource()} end)()` : ''}
   local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
