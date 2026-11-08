@@ -134,6 +134,12 @@ function obfuscate(source, options) {
   // Deterministic builds: --seed replays the obfuscation structure only
   // (names, layouts, splits, decoys). Key material, nonces, salts, tags
   // and the per-build key circuit always stay CSPRNG.
+  // Bounded regeneration: the final artifact must pass its own syntax
+  // validation before it is returned. Unseeded builds draw fresh randomness
+  // per attempt, so a rare transform/compile failure regenerates a new build
+  // instead of shipping a broken artifact. Seeded builds stay deterministic
+  // and fail loudly so the failure stays reproducible.
+  for (let attempt = 0; ; attempt++) {
   if (config.seed) buildRng.setBuildSeed(String(config.seed));
   try {
   // Validate without ever executing supplied code.
@@ -446,6 +452,12 @@ return entry(...)`;
   if (/[\r\n]/.test(code)) throw new Error('Single-line output validation failed.');
   compile(code);
   return code;
+  } catch (err) {
+    const message = err && err.message ? String(err.message) : '';
+    const retryable = !config.seed && attempt < 3 && /SyntaxError|compilation failed|transformation failed|Single-line output/i.test(message);
+    if (!retryable) throw err;
+    if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] build failed final validation, regenerating (attempt ' + (attempt + 1) + ')');
   } finally { buildRng.clearBuildSeed(); }
+  }
 }
 module.exports = { obfuscate, controlFlowEligible };

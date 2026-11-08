@@ -49,9 +49,9 @@ test('decoys build is larger than the plain build', () => {
 test('decoys with compress still runs', () => {
   assertRuns('print("decoy-compress")', { decoys: true, compress: true });
 });
-test('key circuit uses at least 52 ops', () => {
+test('key circuit uses at least 64 ops', () => {
   const circuit = generateKeyCircuit();
-  assert.ok(circuit.ops.length >= 52 && circuit.ops.length <= 80);
+  assert.ok(circuit.ops.length >= 64 && circuit.ops.length <= 128);
 });
 test('roblox preset builds and runs with no loadstring', () => {
   const code = assertRuns('print("preset-roblox")', PRESETS.roblox);
