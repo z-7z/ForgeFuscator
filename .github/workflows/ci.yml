@@ -2,6 +2,8 @@ name: CI
 on:
   push:
   pull_request:
+permissions:
+  pull-requests: write
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -38,3 +40,22 @@ jobs:
               echo '```' >> "$GITHUB_STEP_SUMMARY"
             fi
           done
+      - name: Report failing tests on the PR
+        if: failure() && github.event.pull_request.number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "## 🔴 فشل CI — الاختبارات الفاشلة (commit ${SHA:0:7})"
+            for f in run1.log run2.log run3.log; do
+              [ -f "$f" ] || continue
+              echo ""
+              echo "### $f"
+              echo '```'
+              grep -A 40 'failing tests:' "$f" || echo '(هذا التشغيل نجح)'
+              echo '```'
+            done
+          } > comment.md
+          gh pr comment "$PR_NUMBER" --body-file comment.md
