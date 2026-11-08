@@ -39,14 +39,11 @@ test('bogusFlow build runs and prints the same output', () => {
 });
 test('bogusFlow build is larger than the plain build', () => {
   const source = 'print("size-check")';
-  // Build sizes vary randomly (chunk count, names, encodings), so a single
-  // comparison can drown the fixed predicate overhead; require at least one
-  // sample pair where the bogusFlow build is longer.
-  let sawLarger = false;
-  for (let attempt = 0; attempt < 12 && !sawLarger; attempt++) {
-    sawLarger = obfuscate(source, { bogusFlow: true }).length > obfuscate(source, {}).length;
-  }
-  assert.ok(sawLarger, 'bogusFlow build should be able to exceed the plain build');
+  // Same seed on both builds: the only difference is the added predicates,
+  // so the comparison is deterministic and can never flake.
+  const plain = obfuscate(source, { seed: 'bogus-size' });
+  const withBogusFlow = obfuscate(source, { seed: 'bogus-size', bogusFlow: true });
+  assert.ok(withBogusFlow.length > plain.length, 'bogusFlow build should exceed the plain build (got ' + withBogusFlow.length + ' vs ' + plain.length + ')');
 });
 test('bogusFlow with compress and decoys still runs', () => {
   assertRuns('print("bogus-combo")', { bogusFlow: true, compress: true, decoys: true });
