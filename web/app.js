@@ -12,6 +12,7 @@ const OPTS=[
 ["antiDumper","Anti Dumper","Timing guard that wipes all sealed regions on pause or error paths.",0],
 ["antiConstant","Anti Constant","Masks string constants with per-literal random multi-byte add/xor chains.",0],
 ["decoys","Decoy Regions","Extra junk regions that look real and punish dumpers; harmless to normal runs.",0],
+["bogusFlow","Bogus Flow","Impossible dead branches that bloat decompiler output; harmless to normal runs.",0],
 ["controlFlow","Control Flow","Source flattening for eligible scripts.",0],
 ["antiHook","Anti Hook","Best-effort checks for replaced runtime functions.",0],
 ["sensitiveProfiles","Sensitive Function Profiles","Protects explicit --!protect regions independently.",0],
@@ -91,7 +92,7 @@ function download(name,text){const a=document.createElement("a");a.href=URL.crea
 
 function apiOptions(){
   const o=S.opts||{};
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow};
 }
 
 ta.addEventListener("input",()=>{const f=cur();if(!f)return;f.content=ta.value;dirty.add(f.id);render();drawTabs();persist()});
@@ -146,7 +147,7 @@ $("#searchResults").onclick=e=>{const li=e.target.closest("li[data-id]");if(li)o
 $("#obfOptions").innerHTML=OPTS.map(([k,l,t,w])=>{const checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions");return `<label class="row" title="${t}"><span>${l}${w?"<em>May need a native adapter</em>":""}</span><input type="checkbox" class="sw" data-opt="${k}"${checked?" checked":""}></label>`}).join("");
 $("#obfOptions").onchange=e=>{S.opts[e.target.dataset.opt]=e.target.checked;persist()};
 
-const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiConstant:true,controlFlow:true},max:{controlFlow:true,antiHook:true,antiDumper:true,antiConstant:true,sensitiveProfiles:true,decoys:true,compact:true,compress:true},roblox:{robloxMode:true,antiDumper:true,antiConstant:true,decoys:true,compact:true,compress:true}};
+const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiConstant:true,controlFlow:true},max:{controlFlow:true,antiHook:true,antiDumper:true,antiConstant:true,sensitiveProfiles:true,decoys:true,bogusFlow:true,compact:true,compress:true},roblox:{robloxMode:true,antiDumper:true,antiConstant:true,decoys:true,compact:true,compress:true}};
 function refreshOptBoxes(){$$("#obfOptions .sw").forEach(el=>{const k=el.dataset.opt;el.checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions")})}
 const presetRow=document.createElement("div");
 presetRow.style.cssText="padding:10px 0 0";

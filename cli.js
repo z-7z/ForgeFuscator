@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--preset', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--preset', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   let presetName = null;
@@ -20,7 +20,7 @@ try {
     + '  Presets: --preset balanced|max|roblox'
     + '  Size: --compact --compress --decoys'
     + '  Host: --roblox'
-    + '  Hardening: --control-flow --anti-hook --anti-dumper --anti-constant'
+    + '  Hardening: --control-flow --anti-hook --anti-dumper --anti-constant --bogus-flow'
     + '  VM: --visible-vm'
     + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions');
   if (path.resolve(input) === path.resolve(output)) throw new Error('Input and output must be different files.');
@@ -33,6 +33,7 @@ try {
   if (flags.includes('--anti-dumper')) options.antiDumper = true;
   if (flags.includes('--anti-constant')) options.antiConstant = true;
   if (flags.includes('--decoys')) options.decoys = true;
+  if (flags.includes('--bogus-flow')) options.bogusFlow = true;
   if (flags.includes('--visible-vm')) options.hideVM = false;
   if (flags.includes('--no-anti-tamper')) options.antiTamper = false;
   if (flags.includes('--no-state-chain')) options.runtimeStateChain = false;
