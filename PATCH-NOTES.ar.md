@@ -49,6 +49,16 @@ Roblox APIs وnative `__namecall` تحتاج اختبارًا داخل المض�
 لا يمكن ضمان إخفاء VM تمامًا أو منع اعتراض `loadstring` وفك التشفير على جهاز يملكه المحلل. لم تُضف حماية ضد كل أدوات التحليل ولا وعد بتكافؤ Luraph/Prometheus.
 
 
+## v3.13.7 — توسيع الـ randomVM: Globals + Properties
+
+- مجموعة الـ randomVM صارت تدعم:
+  - **GET_GLOBAL:** الوصول للglobals مثل workspace و UserInputService (مقروءة من بيئة التشغيل عبر getfenv)
+  - **GET_PROP:** قراءة خصائص بسلاسل كاملة مثل workspace.Player.Humanoid.WalkSpeed
+  - **SET_PROP:** تعيين خصائص مثل Humanoid.WalkSpeed = 16
+- الأسماء والخصائص تُرمّز كثوابت نصية داخل bytecode الـ VM المشفر بالماسك المتحرك — ما عادت تظهر كنص واضح في الناتج.
+- الخيار نفسه (randomVM) بدون إعدادات جديدة (قاعدة 3)، ويشتغل مع المسارين العادي و traceResistant.
+- الاستدعاءات (Method Calls مثل :Connect و :WaitForChild) والتدفقات (if/while/for) والكولباكات لسا خارج المجموعة — مراحل v3.13.8+.
+
 ## v3.13.6 — الطبقة الثالثة (Triple Encryption)
 
 - `tripleEncryption` (افتراضيًا مُعطّل — قاعدة 3، وينفتح تلقائيًا مع Protection: Max): طبقة حماية ثالثة من نصفين:
