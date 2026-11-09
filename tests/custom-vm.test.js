@@ -12,11 +12,10 @@ test('VM compiler compiles assignments, arithmetic and print', () => {
   assert.ok(program.ops.some(o => o.op === 'MUL'));
 });
 test('VM compiler rejects unsupported sources', () => {
-  assert.equal(compileVmProgram('coroutine.yield(1)'), null);
   assert.equal(compileVmProgram('local t={1,2}'), null);
   assert.equal(compileVmProgram('for i=1,3 do end'), null);
-  assert.equal(compileVmProgram('print(math.floor(2.5))'), null);
-  assert.equal(compileVmProgram('print(math.max(1,2))'), null);
+  assert.equal(compileVmProgram('if true then print(1) end'), null);
+  assert.equal(compileVmProgram('local f=function() print(1) end'), null);
   assert.equal(compileVmProgram('x'.repeat(2049)), null);
   assert.equal(compileVmProgram(''), null);
 });
@@ -140,6 +139,45 @@ test('VM globals and properties run in luau without getfenv (v3.13.7)', () => {
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.equal(result.stdout.trim(), '42\n21');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('VM compiler supports calls and method calls (v3.13.8)', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local m = math.max(3,4) print(m) workspace.Part:WaitForChild("Door"):Destroy()');
+  assert.ok(program);
+  assert.ok(program.ops.some(o => o.op === 'CALL'));
+  assert.ok(program.ops.some(o => o.op === 'CALL_METHOD'));
+  assert.ok(program.ops.some(o => o.op === 'DUP'));
+  assert.ok(program.ops.some(o => o.op === 'POP'));
+  assert.deepEqual(program.globals, ['math', 'workspace']);
+});
+
+test('VM calls run in luau, plain and trace-resistant (v3.13.8)', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { tool } = require('../server/core/tools');
+  for (const tr of [false, true]) {
+    rng.clearBuildSeed();
+    const program = compileVmProgram('local m = math.max(3,4) print(m) holder:inc(2) local d = holder.box:mul(3) print(d) print(math.floor(2.7))');
+    const profile = buildProfile(rng);
+    const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, tr, program.globals);
+    assert.ok(source.includes('table.unpack'));
+    assert.ok(!source.includes('getfenv'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-call-test-'));
+    try {
+      const file = path.join(dir, 'run.luau');
+      fs.writeFileSync(file, 'holder={box={value=20},inc=function(s,x) s.box.value=s.box.value+x end}
+holder.box.mul=function(s,x) return s.value*x end
+' + source);
+      const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(result.stdout.trim(), '4
+66
+2');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
