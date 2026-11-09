@@ -12,22 +12,13 @@ test('VM compiler compiles assignments, arithmetic and print', () => {
   assert.ok(program.ops.some(o => o.op === 'MUL'));
 });
 test('VM compiler rejects unsupported sources', () => {
+  assert.equal(compileVmProgram('coroutine.yield(1)'), null);
   assert.equal(compileVmProgram('local t={1,2}'), null);
   assert.equal(compileVmProgram('for i=1,3 do end'), null);
-  assert.equal(compileVmProgram('print(a[1])'), null);
+  assert.equal(compileVmProgram('print(math.floor(2.5))'), null);
+  assert.equal(compileVmProgram('print(undeclared)'), null);
   assert.equal(compileVmProgram('x'.repeat(2049)), null);
   assert.equal(compileVmProgram(''), null);
-});
-test('VM compiler covers globals, properties, calls and method calls (v3.12)', () => {
-  const program = compileVmProgram('local p=math.floor(2.5);print(("ab"):upper()..p)');
-  assert.ok(program);
-  assert.ok(program.ops.some(o => o.op === 'PUSH_GLOBAL'));
-  assert.ok(program.ops.some(o => o.op === 'INDEX_PROP'));
-  assert.ok(program.ops.some(o => o.op === 'METHOD_CALL'));
-  assert.ok(program.ops.some(o => o.op === 'CALL'));
-  assert.ok(program.ops.some(o => o.op === 'POP'));
-  assert.ok(program.names.length > 0);
-  assert.equal(compileVmProgram('coroutine.yield(1)') !== null, true);
 });
 test('VM profile is seed-reproducible and diverges across seeds', () => {
   rng.setBuildSeed('vm-repro');
@@ -66,14 +57,4 @@ test('VM emitted interpreter is single-line Luau source', () => {
   assert.ok(!source.includes('\n'));
   assert.ok(source.includes('while true do'));
   assert.ok(source.includes('bit32.bxor'));
-});
-test('VM emitted interpreter resolves globals via literal references, not _G or getfenv (v3.12.3)', () => {
-  const program = compileVmProgram('print(math.floor(2.5))');
-  const profile = buildProfile(rng);
-  const globals = program.ops.filter(o => o.op === 'PUSH_GLOBAL').map(o => ({ idx: o.idx, name: o.name }));
-  const src = emitVmSource(serializeProgram(program, profile), profile, program.varCount, globals);
-  assert.ok(!src.includes('getfenv'));
-  assert.ok(!src.includes(']=_G['));
-  assert.ok(src.includes('=math'));
-  assert.ok(src.includes('=print'));
 });

@@ -17,7 +17,6 @@ const OPTS=[
 ["randomVM","Random VM","Recompiles supported scripts into a per-build randomized bytecode VM: shuffled opcodes, masked instruction encoding, random register file and dispatch order.",0],
 ["doubleEncryption","Double Encryption","Independent second ChaCha20-Poly1305 layer on payload chunks with its own HKDF-derived key.",0],
 ["antiEnvProbe","Anti Environment Probe","Detects sandbox/probe environments (hooks on loadstring, injected globals) and fails closed. Best-effort.",0],
-["silentCorrupt","Silent Corruption","Tampered or dumped chunks return corrupted bytes instead of a loud integrity error — dumpers get garbage with no signature.",0],
 ["controlFlowPartial","Control Flow Partial","Flatten Roblox-style or larger sources too; falls back safely if the flattener rejects the source.",0],
 ["controlFlow","Control Flow","Source flattening for eligible scripts.",0],
 ["antiHook","Anti Hook","Best-effort checks for replaced runtime functions.",0],
@@ -29,7 +28,6 @@ const OPTS=[
 const SAMPLE=`type User = {\n    name: string,\n    score: number,\n}\n\nlocal function greet<T>(user: User): string\n    return \`Hello {user.name}\`\nend\n\nprint(greet({\n    name = "Odai",\n    score = 100,\n}))\n`;
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
   let S=store.get("luau-ide",null)||{files:[{id:1,name:"main.luau",content:SAMPLE}],open:[1],active:1,next:2,opts:{},fmt:"Single file",build:"",wrap:false,font:13};
-{const validOpts=new Set(OPTS.map(e=>e[0]));const saved=S.opts||{};for(const k of Object.keys(saved)){if(!validOpts.has(k))delete saved[k];else saved[k]=!!saved[k];}if(S.protection&&!["fast","balanced","max","roblox"].includes(S.protection))S.protection=null;}
 let dirty=new Set(),outText="",ta=$("#ta"),hl=$("#hl"),gut=$("#gutter");
 const cur=()=>S.files.find(f=>f.id===S.active);
 const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -101,12 +99,10 @@ function apiOptions(){
   const o=S.opts||{};
   if(S.protection){
     const explicit={protection:S.protection};
-    const validOpts=new Set(OPTS.map(e=>e[0]));
-    for(const k of Object.keys(o)){if(!validOpts.has(k))continue;explicit[k]=o[k]!==undefined?!!o[k]:false;}
-    if(S.watermark) explicit.watermark=S.watermark;
+    for(const k of Object.keys(o)) explicit[k]=o[k]!==undefined?!!o[k]:false;
     return explicit;
   }
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,silentCorrupt:!!o.silentCorrupt,watermark:S.watermark||null};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe};
 }
 function renderStats(ms){
   let el=document.getElementById("outStats");
@@ -172,14 +168,11 @@ const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiCons
 function refreshOptBoxes(){$$("#obfOptions .sw").forEach(el=>{const k=el.dataset.opt;el.checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions")})}
 const presetRow=document.createElement("div");
 presetRow.style.cssText="padding:10px 0 0";
-presetRow.innerHTML='<label class="lbl">Protection level</label><select id="protectionSel" style="width:100%;margin:0 0 8px;background:inherit;color:inherit;border:1px solid #3a3f4b;border-radius:6px;padding:6px">'+["","fast","balanced","max","roblox"].map(p=>'<option value="'+p+'">'+(p?(p.charAt(0).toUpperCase()+p.slice(1)):"None (manual options)")+"</option>").join("")+'</select><label class="lbl">Watermark (customer trace)</label><input id="watermarkIn" maxlength="64" placeholder="optional customer id" style="width:100%;margin:0 0 8px;background:inherit;color:inherit;border:1px solid #3a3f4b;border-radius:6px;padding:6px"><label class="lbl">Presets</label><div style="display:flex;gap:6px">'+["balanced","max","roblox"].map(p=>'<button data-preset="'+p+'" style="flex:1">'+p.charAt(0).toUpperCase()+p.slice(1)+"</button>").join("")+"</div>";
+presetRow.innerHTML='<label class="lbl">Protection level</label><select id="protectionSel" style="width:100%;margin:0 0 8px;background:inherit;color:inherit;border:1px solid #3a3f4b;border-radius:6px;padding:6px">'+["","fast","balanced","max","roblox"].map(p=>'<option value="'+p+'">'+(p?(p.charAt(0).toUpperCase()+p.slice(1)):"None (manual options)")+"</option>").join("")+'</select><label class="lbl">Presets</label><div style="display:flex;gap:6px">'+["balanced","max","roblox"].map(p=>'<button data-preset="'+p+'" style="flex:1">'+p.charAt(0).toUpperCase()+p.slice(1)+"</button>").join("")+"</div>";
 $("#obfOptions").appendChild(presetRow);
 const protSel=presetRow.querySelector("#protectionSel");
 protSel.value=S.protection||"";
 protSel.onchange=()=>{S.protection=protSel.value||null;if(S.protection)S.opts={};refreshOptBoxes();persist();toast(S.protection?S.protection+" protection level applied":"Protection level cleared")};
-const wmIn=presetRow.querySelector("#watermarkIn");
-wmIn.value=S.watermark||"";
-wmIn.oninput=()=>{S.watermark=wmIn.value.trim()||null;persist()};
 presetRow.onclick=e=>{const b=e.target.closest("[data-preset]");if(!b)return;S.protection=null;protSel.value="";S.opts=Object.assign({},S.opts,WEB_PRESETS[b.dataset.preset]);refreshOptBoxes();persist();toast(b.dataset.preset+" preset applied")};
 $("#optFormat").value=S.fmt;$("#optFormat").onchange=e=>{S.fmt=e.target.value;persist()};
   $("#optBuild").value=S.build;$("#optBuild").oninput=e=>{S.build=e.target.value;persist()};
