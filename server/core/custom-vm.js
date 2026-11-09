@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -52,9 +52,24 @@ function tokenize(source) {
     if (ch === '.' && source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
     if (ch === '.') { tokens.push({ t: '.', v: '.' }); i++; continue; }
     if ('+-*/%'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
-    if (ch === '=') {
-      if (source[i + 1] === '=') return null;
+    // v3.13.9: comparison operators for control-flow conditions.
+    if (ch === '=' ) {
+      if (source[i + 1] === '=') { tokens.push({ t: '==', v: '==' }); i += 2; continue; }
       tokens.push({ t: '=', v: '=' }); i++; continue;
+    }
+    if (ch === '~') {
+      if (source[i + 1] === '=') { tokens.push({ t: '~=', v: '~=' }); i += 2; continue; }
+      return null;
+    }
+    if (ch === '<') {
+      if (source[i + 1] === '=') { tokens.push({ t: '<=', v: '<=' }); i += 2; }
+      else { tokens.push({ t: '<', v: '<' }); i++; }
+      continue;
+    }
+    if (ch === '>') {
+      if (source[i + 1] === '=') { tokens.push({ t: '>=', v: '>=' }); i += 2; }
+      else { tokens.push({ t: '>', v: '>' }); i++; }
+      continue;
     }
     return null;
   }
@@ -75,12 +90,31 @@ function compileVmProgram(source) {
     if (!globals.has(name)) globals.set(name, globals.size + 1);
     return globals.get(name);
   };
+  // v3.13.9: jump labels. The parser emits JMP/JMP_IF_FALSE with a label id;
+  // labels map each id to the op index it should land on, and serialization
+  // resolves them to masked 16-bit byte offsets, so jump targets are never
+  // plaintext addresses in the output.
+  const labels = new Map();
+  let labelCounter = 0;
+  const loopExits = [];
+  const newLabel = () => labelCounter++;
+  const newVar = (name) => {
+    if (!vars.has(name)) vars.set(name, vars.size + 1);
+    return vars.get(name);
+  };
   let p = 0;
   let failed = false;
   const peek = () => tokens[p];
   const expect = (t) => {
     if (!failed) {
       if (!peek() || peek().t !== t) failed = true;
+      else p++;
+    }
+  };
+  const expectKw = (word) => {
+    if (!failed) {
+      const t = peek();
+      if (!t || t.t !== 'id' || t.v !== word) failed = true;
       else p++;
     }
   };
@@ -91,7 +125,7 @@ function compileVmProgram(source) {
     if (peek() && peek().t === ')') { p++; return 0; }
     let count = 0;
     for (;;) {
-      parseConcat();
+      parseAndOr();
       if (failed) return 0;
       count++;
       if (count > 32) { failed = true; return 0; }
@@ -106,26 +140,26 @@ function compileVmProgram(source) {
     if (!tok) { failed = true; return; }
     if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; }
     else if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; }
-    else if (tok.t === '(') { p++; parseConcat(); expect(')'); }
+    else if (tok.t === '(') { p++; parseAndOr(); expect(')'); }
     else if (tok.t === 'id') {
-      if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
-      else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
-      p++;
+      if (tok.v === 'true') { ops.push({ op: 'PUSH_TRUE' }); p++; }
+      else if (tok.v === 'false') { ops.push({ op: 'PUSH_FALSE' }); p++; }
+      else if (tok.v === 'nil') { ops.push({ op: 'PUSH_NIL' }); p++; }
+      else if (vars.has(tok.v)) { ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) }); p++; }
+      else { ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) }); p++; }
     } else { failed = true; return; }
     // v3.13.8 postfix: property chains, method calls and plain calls are
     // chainable — math.max(1,2) or obj:WaitForChild("x"):FindFirstChild("y").
     while (!failed && peek()) {
       if (peek().t === '.') {
         const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
         ops.push({ op: 'PUSH_STRING', text: nameTok.v });
         ops.push({ op: 'GET_PROP' });
         p += 2;
       } else if (peek().t === ':') {
         const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
-        // obj:Method(a) passes obj as the first argument: DUP keeps the
-        // receiver on the stack below the resolved function.
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
         ops.push({ op: 'DUP' });
         ops.push({ op: 'PUSH_STRING', text: nameTok.v });
         ops.push({ op: 'GET_PROP' });
@@ -147,6 +181,12 @@ function compileVmProgram(source) {
       ops.push({ op: 'PUSH_NUMBER', text: '0' });
       parseUnary();
       ops.push({ op: 'SUB' });
+      return;
+    }
+    if (peek() && peek().t === 'id' && peek().v === 'not') {
+      p++;
+      parseUnary();
+      ops.push({ op: 'NOT' });
       return;
     }
     parsePrimary();
@@ -177,35 +217,186 @@ function compileVmProgram(source) {
       ops.push({ op: 'CONCAT' });
     }
   }
-  function store(name) {
-    if (!vars.has(name)) vars.set(name, vars.size + 1);
-    ops.push({ op: 'STORE_VAR', idx: vars.get(name) });
+  // v3.13.9: comparison chain — every comparison pushes a real boolean.
+  function parseComparison() {
+    parseConcat();
+    while (!failed && peek() && ['==', '~=', '<', '>', '<=', '>='].includes(peek().t)) {
+      const kind = peek().t;
+      p++;
+      parseConcat();
+      ops.push({ op: kind === '==' ? 'EQ' : kind === '~=' ? 'NE' : kind === '<' ? 'LT' : kind === '<=' ? 'LE' : kind === '>' ? 'GT' : 'GE' });
+    }
   }
-  while (!failed && p < tokens.length) {
+  // v3.13.9: and/or with Lua semantics (short-circuit results are the
+  // operand values themselves, exactly like the host language).
+  function parseAndOr() {
+    parseComparison();
+    while (!failed && peek() && peek().t === 'id' && (peek().v === 'and' || peek().v === 'or')) {
+      const kw = peek().v;
+      p++;
+      parseComparison();
+      ops.push({ op: kw === 'and' ? 'AND' : 'OR' });
+    }
+  }
+  function store(name) {
+    ops.push({ op: 'STORE_VAR', idx: newVar(name) });
+  }
+  function parseBlock(terminators) {
+    while (!failed && p < tokens.length) {
+      const t = peek();
+      if (t && t.t === 'id' && terminators.includes(t.v)) return;
+      parseStatement();
+    }
+  }
+  // v3.13.9: if/elseif/else/end via inverted jump chains. Each branch ends
+  // with a JMP to the shared exit label; a false condition jumps to the next
+  // branch. No truth-table or pattern visible in the bytecode — just masked
+  // jumps like any other instruction.
+  function parseIf() {
+    p++;
+    const exitLabels = [];
+    for (;;) {
+      parseAndOr();
+      if (failed) return;
+      const falseLabel = newLabel();
+      ops.push({ op: 'JMP_IF_FALSE', label: falseLabel });
+      parseBlock(['elseif', 'else', 'end']);
+      if (failed) return;
+      const exitLabel = newLabel();
+      exitLabels.push(exitLabel);
+      ops.push({ op: 'JMP', label: exitLabel });
+      labels.set(falseLabel, ops.length);
+      const t = peek();
+      if (t && t.t === 'id' && t.v === 'elseif') { p++; continue; }
+      if (t && t.t === 'id' && t.v === 'else') {
+        p++;
+        parseBlock(['end']);
+        if (failed) return;
+      }
+      expectKw('end');
+      if (failed) return;
+      for (const el of exitLabels) labels.set(el, ops.length);
+      return;
+    }
+  }
+  function parseWhile() {
+    p++;
+    const condLabel = newLabel();
+    const exitLabel = newLabel();
+    labels.set(condLabel, ops.length);
+    parseAndOr();
+    if (failed) return;
+    ops.push({ op: 'JMP_IF_FALSE', label: exitLabel });
+    expectKw('do');
+    if (failed) return;
+    loopExits.push(exitLabel);
+    parseBlock(['end']);
+    loopExits.pop();
+    if (failed) return;
+    ops.push({ op: 'JMP', label: condLabel });
+    labels.set(exitLabel, ops.length);
+    expectKw('end');
+  }
+  // v3.13.9: numeric for with an optional (possibly negative) step. The
+  // counter, limit and step live in hidden per-loop registers; the direction
+  // test is compiled from ordinary comparison ops, so there is no dedicated
+  // loop instruction to fingerprint.
+  function parseFor() {
+    p++;
+    const nameTok = peek();
+    if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
+    p++;
+    expectKw('=');
+    if (failed) return;
+    parseAndOr();
+    expectKw(',');
+    if (failed) return;
+    parseAndOr();
+    if (failed) return;
+    if (peek() && peek().t === ',') { p++; parseAndOr(); if (failed) return; }
+    else ops.push({ op: 'PUSH_NUMBER', text: '1' });
+    expectKw('do');
+    if (failed) return;
+    const base = '__for_' + nameTok.v + '_' + labelCounter++;
+    const counterVar = newVar(base + '_i');
+    const limitVar = newVar(base + '_limit');
+    const stepVar = newVar(base + '_step');
+    const userVar = newVar(nameTok.v);
+    // Stack holds [start, limit, step]; store in reverse so each STORE_VAR
+    // pops its own value.
+    ops.push({ op: 'STORE_VAR', idx: stepVar });
+    ops.push({ op: 'STORE_VAR', idx: limitVar });
+    ops.push({ op: 'STORE_VAR', idx: counterVar });
+    const condLabel = newLabel();
+    const exitLabel = newLabel();
+    labels.set(condLabel, ops.length);
+    // cond: (step >= 0 and counter <= limit) or (step < 0 and counter >= limit)
+    ops.push({ op: 'LOAD_VAR', idx: stepVar });
+    ops.push({ op: 'PUSH_NUMBER', text: '0' });
+    ops.push({ op: 'GE' });
+    ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    ops.push({ op: 'LOAD_VAR', idx: limitVar });
+    ops.push({ op: 'LE' });
+    ops.push({ op: 'AND' });
+    ops.push({ op: 'LOAD_VAR', idx: stepVar });
+    ops.push({ op: 'PUSH_NUMBER', text: '0' });
+    ops.push({ op: 'LT' });
+    ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    ops.push({ op: 'LOAD_VAR', idx: limitVar });
+    ops.push({ op: 'GE' });
+    ops.push({ op: 'AND' });
+    ops.push({ op: 'OR' });
+    ops.push({ op: 'JMP_IF_FALSE', label: exitLabel });
+    ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    ops.push({ op: 'STORE_VAR', idx: userVar });
+    loopExits.push(exitLabel);
+    parseBlock(['end']);
+    loopExits.pop();
+    if (failed) return;
+    ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    ops.push({ op: 'LOAD_VAR', idx: stepVar });
+    ops.push({ op: 'ADD' });
+    ops.push({ op: 'STORE_VAR', idx: counterVar });
+    ops.push({ op: 'JMP', label: condLabel });
+    labels.set(exitLabel, ops.length);
+    expectKw('end');
+  }
+  function parseStatement() {
+    if (failed) return;
     const tok = peek();
-    if (!tok) break;
-    if (tok.t === ';') { p++; continue; }
-    if (tok.t !== 'id') { failed = true; break; }
+    if (!tok) { failed = true; return; }
+    if (tok.t === ';') { p++; return; }
+    if (tok.t !== 'id') { failed = true; return; }
+    if (tok.v === 'if') { parseIf(); return; }
+    if (tok.v === 'while') { parseWhile(); return; }
+    if (tok.v === 'for') { parseFor(); return; }
+    if (tok.v === 'break') {
+      p++;
+      const exitLabel = loopExits[loopExits.length - 1];
+      if (!exitLabel) { failed = true; return; }
+      ops.push({ op: 'JMP', label: exitLabel });
+      return;
+    }
     if (tok.v === 'local') {
       const nameTok = tokens[p + 1];
-      if (!nameTok || nameTok.t !== 'id' || nameTok.v === 'local' || nameTok.v === 'print') { failed = true; break; }
+      if (!nameTok || nameTok.t !== 'id' || nameTok.v === 'local' || nameTok.v === 'print' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
       p += 2;
       expect('=');
-      if (failed) break;
-      parseConcat();
-      if (failed) break;
+      if (failed) return;
+      parseAndOr();
+      if (failed) return;
       store(nameTok.v);
-      continue;
+      return;
     }
     if (tok.v === 'print') {
       p++;
       expect('(');
-      if (failed) break;
-      parseConcat();
+      if (failed) return;
+      parseAndOr();
       expect(')');
-      if (failed) break;
+      if (failed) return;
       ops.push({ op: 'PRINT' });
-      continue;
+      return;
     }
     // v3.13.7: obj.prop[.prop...] = expr compiles to a base load
     // (LOAD_VAR/GET_GLOBAL) + GET_PROP chain, then PUSH_STRING(lastName),
@@ -232,38 +423,39 @@ function compileVmProgram(source) {
           lastName = nameTok.v;
           p += 2;
         }
-        if (failed || lastName === null) break;
+        if (failed || lastName === null) return;
         ops.push({ op: 'PUSH_STRING', text: lastName });
         expect('=');
-        if (failed) break;
-        parseConcat();
-        if (failed) break;
+        if (failed) return;
+        parseAndOr();
+        if (failed) return;
         ops.push({ op: 'SET_PROP' });
-        continue;
+        return;
       }
     }
     // Plain variable assignment: x = expr.
     if (tokens[p + 1] && tokens[p + 1].t === '=') {
       p++;
       expect('=');
-      if (failed) break;
-      parseConcat();
-      if (failed) break;
+      if (failed) return;
+      parseAndOr();
+      if (failed) return;
       store(tok.v);
-      continue;
+      return;
     }
     // v3.13.8: call statements — obj:Method(...), obj.prop(...), fn(...).
     // The result is discarded (POP). Anything that is not a call makes the
     // whole source fall back to the normal pipeline (nothing is dropped).
     parsePrimary();
-    if (failed) break;
+    if (failed) return;
     const last = ops[ops.length - 1];
-    if (!last || (last.op !== 'CALL' && last.op !== 'CALL_METHOD')) { failed = true; break; }
+    if (!last || (last.op !== 'CALL' && last.op !== 'CALL_METHOD')) { failed = true; return; }
     ops.push({ op: 'POP' });
   }
+  parseBlock([]);
   if (failed || ops.length === 0 || vars.size > 200 || globals.size > 100) return null;
   ops.push({ op: 'HALT' });
-  return { ops, varCount: vars.size, globals: Array.from(globals.keys()) };
+  return { ops, varCount: vars.size, globals: Array.from(globals.keys()), labels };
 }
 
 function buildProfile(rand) {
@@ -282,14 +474,33 @@ function buildProfile(rand) {
   return { opcode, decoys, mask: 1 + gen.randomInt(0, 254), maskSeed: gen.randomBytes(4).readUInt32LE(0), pad: 2 + gen.randomInt(0, 9) };
 }
 
+function instrSize(instr) {
+  if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') return 1 + Buffer.from(instr.text, 'utf8').length;
+  if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') return 3;
+  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD') return 2;
+  return 1;
+}
+
 function serializeProgram(program, profile) {
+  const labels = program.labels instanceof Map ? program.labels : new Map();
+  // v3.13.9: two passes. Pass one records the encoded byte offset of every
+  // instruction so jump labels resolve to masked little-endian offsets;
+  // pass two encodes with the rolling mask. Because instruction sizes are
+  // fixed per opcode, offsets computed in pass one stay valid in pass two.
+  const offsets = [];
+  let pc = 0;
+  for (const instr of program.ops) {
+    offsets.push(pc);
+    pc += instrSize(instr);
+  }
   const bytes = [];
   // v3.13.5: rolling per-byte mask. Each encoded byte advances a 32-bit LCG
   // and is XORed with the low byte of the new state, so a static single-byte
   // mask can never be recovered from one decoded instruction.
   let maskState = profile.maskSeed >>> 0;
   const enc = (values) => { for (const value of values) { maskState = (Math.imul(maskState, 1664525) + 1013904223) >>> 0; bytes.push((value ^ (maskState & 255)) & 255); } };
-  for (const instr of program.ops) {
+  for (let k = 0; k < program.ops.length; k++) {
+    const instr = program.ops[k];
     enc([profile.opcode[instr.op]]);
     if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') {
       const data = Buffer.from(instr.text, 'utf8');
@@ -298,6 +509,11 @@ function serializeProgram(program, profile) {
       enc(data);
     } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL') enc([instr.idx]);
     else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD') enc([instr.count]);
+    else if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') {
+      const target = offsets[labels.get(instr.label)];
+      if (target === undefined) throw new Error('unknown VM jump label');
+      enc([target & 255, Math.floor(target / 256)]);
+    }
   }
   if (bytes.length === 0) throw new Error('empty VM program');
   return Buffer.from(bytes);
@@ -359,6 +575,20 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
       POP: V(fs) + '=' + V(fs) + '-1',
       CALL: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(nfr) + '=' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + ')) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + ' ' + V(fst) + '[' + V(fs) + ']=' + V(nfr),
       CALL_METHOD: V(fa) + '=' + nr + '() ' + V(nfo) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '-1] ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(nfr) + '=' + V(nfc) + '(' + V(nfo) + ',table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + ')) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(nfr),
+      EQ: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + ']==(' + V(fy) + '))',
+      NE: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + ']~=(' + V(fy) + '))',
+      LT: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + ']<(' + V(fy) + '))',
+      LE: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + ']<=(' + V(fy) + '))',
+      GT: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + ']>(' + V(fy) + '))',
+      GE: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + ']>=(' + V(fy) + '))',
+      AND: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + '] and ' + V(fy) + ')',
+      OR: V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=(' + V(fst) + '[' + V(fs) + '] or ' + V(fy) + ')',
+      NOT: V(fst) + '[' + V(fs) + ']=not ' + V(fst) + '[' + V(fs) + ']',
+      PUSH_TRUE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=true',
+      PUSH_FALSE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=false',
+      PUSH_NIL: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=nil',
+      JMP: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256',
+      JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256 end',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
@@ -390,6 +620,20 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
     POP: nsp + '=' + nsp + '-1',
     CALL: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nrs + '=' + nfu + '(table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + ' ' + nst + '[' + nsp + ']=' + nrs,
     CALL_METHOD: 'local ' + na + '=' + nrb + '() local ' + nob + '=' + nst + '[' + nsp + '-' + na + '-1] local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nrs + '=' + nfu + '(' + nob + ',table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + '-1 ' + nst + '[' + nsp + ']=' + nrs,
+    EQ: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + ']==(' + ny + '))',
+    NE: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + ']~=(' + ny + '))',
+    LT: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + ']<(' + ny + '))',
+    LE: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + ']<=(' + ny + '))',
+    GT: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + ']>(' + ny + '))',
+    GE: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + ']>=(' + ny + '))',
+    AND: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + '] and ' + ny + ')',
+    OR: 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=(' + nst + '[' + nsp + '] or ' + ny + ')',
+    NOT: nst + '[' + nsp + ']=not ' + nst + '[' + nsp + ']',
+    PUSH_TRUE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=true',
+    PUSH_FALSE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=false',
+    PUSH_NIL: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=nil',
+    JMP: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() ' + npc + '=' + na + '+' + nfu + '*256',
+    JMP_IF_FALSE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 if not ' + nrs + ' then ' + npc + '=' + na + '+' + nfu + '*256 end',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {

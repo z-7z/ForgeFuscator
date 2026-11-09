@@ -13,8 +13,8 @@ test('VM compiler compiles assignments, arithmetic and print', () => {
 });
 test('VM compiler rejects unsupported sources', () => {
   assert.equal(compileVmProgram('local t={1,2}'), null);
-  assert.equal(compileVmProgram('for i=1,3 do end'), null);
-  assert.equal(compileVmProgram('if true then print(1) end'), null);
+  assert.equal(compileVmProgram('for k,v in pairs(t) do end'), null);
+  assert.equal(compileVmProgram('repeat print(1) until x'), null);
   assert.equal(compileVmProgram('local f=function() print(1) end'), null);
   assert.equal(compileVmProgram('x'.repeat(2049)), null);
   assert.equal(compileVmProgram(''), null);
@@ -178,6 +178,43 @@ holder.box.mul=function(s,x) return s.value*x end
       assert.equal(result.stdout.trim(), '4
 66
 2');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('VM compiler supports control flow (v3.13.9)', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local s=0 for i=1,5 do s=s+i end if s==15 then print(s) elseif s>10 then print("m") else print("x") end while s>0 do s=s-20 break end');
+  assert.ok(program);
+  assert.ok(program.ops.some(o => o.op === 'JMP'));
+  assert.ok(program.ops.some(o => o.op === 'JMP_IF_FALSE'));
+  assert.ok(program.ops.some(o => o.op === 'EQ'));
+  assert.ok(program.ops.some(o => o.op === 'AND'));
+  assert.ok(program.ops.some(o => o.op === 'OR'));
+});
+
+test('VM control flow runs in luau, plain and trace-resistant (v3.13.9)', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { tool } = require('../server/core/tools');
+  for (const tr of [false, true]) {
+    rng.clearBuildSeed();
+    const program = compileVmProgram('local s=0 for i=1,5 do s=s+i end if s==16 then print("x") elseif s==15 then print("big") else print("small") end local k=0 while true do if k>=4 then break end k=k+1 end print(k) if not nil then print("n") end for i=3,1,-1 do k=k+i end print(k)');
+    const profile = buildProfile(rng);
+    const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, tr, program.globals);
+    assert.ok(!source.includes('getfenv'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-flow-test-'));
+    try {
+      const file = path.join(dir, 'run.luau');
+      fs.writeFileSync(file, source);
+      const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(result.stdout.trim(), 'big
+4
+n
+10');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
