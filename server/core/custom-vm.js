@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -19,6 +19,7 @@ function tokenize(source) {
     if (/\s/.test(ch)) { i++; continue; }
     if (ch === ';') { tokens.push({ t: ';', v: ';' }); i++; continue; }
     if (ch === '(' || ch === ')') { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if (ch === ',' || ch === ':') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch >= '0' && ch <= '9') {
       const m = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(source.slice(i));
       if (!m) return null;
@@ -83,27 +84,61 @@ function compileVmProgram(source) {
       else p++;
     }
   };
+  // v3.13.8: '(' expr (',' expr)* ')' — up to 32 arguments per call.
+  function parseArgs() {
+    expect('(');
+    if (failed) return 0;
+    if (peek() && peek().t === ')') { p++; return 0; }
+    let count = 0;
+    for (;;) {
+      parseConcat();
+      if (failed) return 0;
+      count++;
+      if (count > 32) { failed = true; return 0; }
+      if (peek() && peek().t === ',') { p++; continue; }
+      expect(')');
+      return failed ? 0 : count;
+    }
+  }
   function parsePrimary() {
     if (failed) return;
     const tok = peek();
     if (!tok) { failed = true; return; }
-    if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; return; }
-    if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; return; }
-    if (tok.t === '(') { p++; parseConcat(); expect(')'); return; }
-    if (tok.t === 'id') {
+    if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; }
+    else if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; }
+    else if (tok.t === '(') { p++; parseConcat(); expect(')'); }
+    else if (tok.t === 'id') {
       if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
       else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
       p++;
-      while (!failed && peek() && peek().t === '.') {
+    } else { failed = true; return; }
+    // v3.13.8 postfix: property chains, method calls and plain calls are
+    // chainable — math.max(1,2) or obj:WaitForChild("x"):FindFirstChild("y").
+    while (!failed && peek()) {
+      if (peek().t === '.') {
         const nameTok = tokens[p + 1];
         if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
         ops.push({ op: 'PUSH_STRING', text: nameTok.v });
         ops.push({ op: 'GET_PROP' });
         p += 2;
-      }
-      return;
+      } else if (peek().t === ':') {
+        const nameTok = tokens[p + 1];
+        if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
+        // obj:Method(a) passes obj as the first argument: DUP keeps the
+        // receiver on the stack below the resolved function.
+        ops.push({ op: 'DUP' });
+        ops.push({ op: 'PUSH_STRING', text: nameTok.v });
+        ops.push({ op: 'GET_PROP' });
+        p += 2;
+        const count = parseArgs();
+        if (failed) return;
+        ops.push({ op: 'CALL_METHOD', count });
+      } else if (peek().t === '(') {
+        const count = parseArgs();
+        if (failed) return;
+        ops.push({ op: 'CALL', count });
+      } else break;
     }
-    failed = true;
   }
   function parseUnary() {
     if (failed) return;
@@ -172,39 +207,59 @@ function compileVmProgram(source) {
       ops.push({ op: 'PRINT' });
       continue;
     }
+    // v3.13.7: obj.prop[.prop...] = expr compiles to a base load
+    // (LOAD_VAR/GET_GLOBAL) + GET_PROP chain, then PUSH_STRING(lastName),
+    // then the value expression, then SET_PROP.
     if (tokens[p + 1] && tokens[p + 1].t === '.') {
-      // v3.13.7: obj.prop[.prop...] = expr compiles to a base load
-      // (LOAD_VAR/GET_GLOBAL) + GET_PROP chain, then PUSH_STRING(lastName),
-      // then the value expression, then SET_PROP.
-      if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
-      else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
-      p++;
-      let lastName = null;
-      while (!failed && peek() && peek().t === '.') {
-        const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id') { failed = true; break; }
-        if (lastName !== null) {
-          ops.push({ op: 'PUSH_STRING', text: lastName });
-          ops.push({ op: 'GET_PROP' });
-        }
-        lastName = nameTok.v;
-        p += 2;
+      let q = p + 1;
+      let chainOk = true;
+      while (tokens[q] && tokens[q].t === '.') {
+        if (tokens[q + 1] && tokens[q + 1].t === 'id') q += 2;
+        else { chainOk = false; break; }
       }
-      if (failed || lastName === null) break;
-      ops.push({ op: 'PUSH_STRING', text: lastName });
+      if (chainOk && tokens[q] && tokens[q].t === '=') {
+        if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
+        else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
+        p++;
+        let lastName = null;
+        while (!failed && peek() && peek().t === '.') {
+          const nameTok = tokens[p + 1];
+          if (!nameTok || nameTok.t !== 'id') { failed = true; break; }
+          if (lastName !== null) {
+            ops.push({ op: 'PUSH_STRING', text: lastName });
+            ops.push({ op: 'GET_PROP' });
+          }
+          lastName = nameTok.v;
+          p += 2;
+        }
+        if (failed || lastName === null) break;
+        ops.push({ op: 'PUSH_STRING', text: lastName });
+        expect('=');
+        if (failed) break;
+        parseConcat();
+        if (failed) break;
+        ops.push({ op: 'SET_PROP' });
+        continue;
+      }
+    }
+    // Plain variable assignment: x = expr.
+    if (tokens[p + 1] && tokens[p + 1].t === '=') {
+      p++;
       expect('=');
       if (failed) break;
       parseConcat();
       if (failed) break;
-      ops.push({ op: 'SET_PROP' });
+      store(tok.v);
       continue;
     }
-    p++;
-    expect('=');
+    // v3.13.8: call statements — obj:Method(...), obj.prop(...), fn(...).
+    // The result is discarded (POP). Anything that is not a call makes the
+    // whole source fall back to the normal pipeline (nothing is dropped).
+    parsePrimary();
     if (failed) break;
-    parseConcat();
-    if (failed) break;
-    store(tok.v);
+    const last = ops[ops.length - 1];
+    if (!last || (last.op !== 'CALL' && last.op !== 'CALL_METHOD')) { failed = true; break; }
+    ops.push({ op: 'POP' });
   }
   if (failed || ops.length === 0 || vars.size > 200 || globals.size > 100) return null;
   ops.push({ op: 'HALT' });
@@ -242,6 +297,7 @@ function serializeProgram(program, profile) {
       enc([data.length]);
       enc(data);
     } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL') enc([instr.idx]);
+    else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD') enc([instr.count]);
   }
   if (bytes.length === 0) throw new Error('empty VM program');
   return Buffer.from(bytes);
@@ -265,10 +321,11 @@ function freshNames(count) {
 }
 
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) {
-  const names = freshNames(traceResistant ? 27 : 15);
+  const names = freshNames(traceResistant ? 31 : 19);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
+  const na = names[15], nfu = names[16], nrs = names[17], nob = names[18];
   const literal = '"' + Array.from(bytecode, b => '\\' + String(b).padStart(3, '0')).join('') + '"';
   const dispatch = OPS.slice();
   for (let i = dispatch.length - 1; i > 0; i--) {
@@ -285,6 +342,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
   if (traceResistant) {
     const nv = nb, nr = nrb;
     const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24], fe = names[25], fz = names[26];
+    const fa = names[27], nfc = names[28], nfr = names[29], nfo = names[30];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -297,6 +355,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
       GET_PROP: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fy) + '[' + V(fx) + ']',
       SET_PROP: V(fz) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fx) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-2] ' + V(fs) + '=' + V(fs) + '-3 ' + V(fy) + '[' + V(fx) + ']=' + V(fz),
       HALT: 'break',
+      DUP: V(fst) + '[' + V(fs) + '+1]=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '+1',
+      POP: V(fs) + '=' + V(fs) + '-1',
+      CALL: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(nfr) + '=' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + ')) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + ' ' + V(fst) + '[' + V(fs) + ']=' + V(nfr),
+      CALL_METHOD: V(fa) + '=' + nr + '() ' + V(nfo) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '-1] ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(nfr) + '=' + V(nfc) + '(' + V(nfo) + ',table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + ')) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(nfr),
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
@@ -324,6 +386,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
     GET_PROP: 'local ' + nx + '=' + nst + '[' + nsp + '] local ' + ny + '=' + nst + '[' + nsp + '-1] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + ny + '[' + nx + ']',
     SET_PROP: 'local ' + nz + '=' + nst + '[' + nsp + '] local ' + nx + '=' + nst + '[' + nsp + '-1] local ' + ny + '=' + nst + '[' + nsp + '-2] ' + nsp + '=' + nsp + '-3 ' + ny + '[' + nx + ']=' + nz,
     HALT: 'break',
+    DUP: nst + '[' + nsp + '+1]=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '+1',
+    POP: nsp + '=' + nsp + '-1',
+    CALL: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nrs + '=' + nfu + '(table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + ' ' + nst + '[' + nsp + ']=' + nrs,
+    CALL_METHOD: 'local ' + na + '=' + nrb + '() local ' + nob + '=' + nst + '[' + nsp + '-' + na + '-1] local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nrs + '=' + nfu + '(' + nob + ',table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + '-1 ' + nst + '[' + nsp + ']=' + nrs,
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {
