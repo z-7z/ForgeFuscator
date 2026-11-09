@@ -49,6 +49,13 @@ Roblox APIs وnative `__namecall` تحتاج اختبارًا داخل المض�
 لا يمكن ضمان إخفاء VM تمامًا أو منع اعتراض `loadstring` وفك التشفير على جهاز يملكه المحلل. لم تُضف حماية ضد كل أدوات التحليل ولا وعد بتكافؤ Luraph/Prometheus.
 
 
+## v3.13.11.1 — إصلاح حار (Hotfix): traceResistant + antiDumper
+
+- إصلاح خطأ بناء حرج: مسار traceResistant مع antiDumper كان يولّد `return local out=...` — تعبير غير صالح في LuaU يكسر تحليل الـ wrapper بالكامل (unexpected token `local`) ويفشل أي بناء يجمع الخيارين معًا (مثل Protection: Max).
+- الإصلاح: تحرير النص المفكوك عبر حقل حالة `box.ot` بدل تعريف `local` جديد بعد `return` — نفس سلوك التحرير الفوري، بصياغة صحيحة.
+- اختبار انحدار جديد يبني صراحة بهذا المزيج (ومع antiLogger/decoys وProtection: Max) ويشغّل الناتج في luau.
+- التشفير لم يُلمس (قاعدة 1)؛ لا خيار جديد ولا تغيير افتراضيات (قاعدة 3).
+
 ## v3.13.11 — Memory Wipe (Anti-Dumper)
 
 - تقوية خيار antiDumper الموجود (default off — قاعدة 3؛ مفعّل تلقائيًا في balanced و max و roblox):

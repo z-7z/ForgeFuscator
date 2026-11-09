@@ -500,7 +500,7 @@ ${config.traceResistant ? `box.ok,box.bt=pcall(box.rd) if not box.ok then for i=
 ${checkpoint}
 if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 ${config.bogusFlow ? `if string.len(${config.traceResistant ? 'box.bt' : 'bytes'})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
-return ${config.traceResistant ? (config.antiDumper ? 'local out=box.bt box.rd=nil box.bt=nil return out' : 'box.bt') : 'bytes'}
+${config.traceResistant && config.antiDumper ? 'box.ot=box.bt box.rd=nil box.bt=nil return box.ot' : `return ${config.traceResistant ? 'box.bt' : 'bytes'}`}
 end
 local engine,settings
 local function interpret(bytes,env)
