@@ -176,12 +176,16 @@ function buildProfile(rand) {
   OPS.forEach((op, k) => { opcode[op] = pool[k]; });
   const decoyCount = 2 + gen.randomInt(0, 5);
   const decoys = pool.slice(OPS.length, OPS.length + decoyCount);
-  return { opcode, decoys, mask: 1 + gen.randomInt(0, 254), pad: 2 + gen.randomInt(0, 9) };
+  return { opcode, decoys, mask: 1 + gen.randomInt(0, 254), maskSeed: gen.randomBytes(4).readUInt32LE(0), pad: 2 + gen.randomInt(0, 9) };
 }
 
 function serializeProgram(program, profile) {
   const bytes = [];
-  const enc = (values) => { for (const value of values) bytes.push((value ^ profile.mask) & 255); };
+  // v3.13.5: rolling per-byte mask. Each encoded byte advances a 32-bit LCG
+  // and is XORed with the low byte of the new state, so a static single-byte
+  // mask can never be recovered from one decoded instruction.
+  let maskState = profile.maskSeed >>> 0;
+  const enc = (values) => { for (const value of values) { maskState = (Math.imul(maskState, 1664525) + 1013904223) >>> 0; bytes.push((value ^ (maskState & 255)) & 255); } };
   for (const instr of program.ops) {
     enc([profile.opcode[instr.op]]);
     if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') {
@@ -234,7 +238,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
     const nv = nb, nr = nrb;
     const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24];
     const V = (f) => nv + '.' + f;
-    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),' + V(fm) + ')) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
+    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
       PUSH_NUMBER: pushBody('tonumber(' + V(ft) + ')'),
       PUSH_STRING: pushBody(V(ft)),
@@ -257,11 +261,11 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
       chain += ' elseif ' + V(fo) + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
     }
     chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-    return 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.mask + '} local function ' + nr + '() ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),' + V(fm) + ') ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    return 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + '} local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
-    PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),' + nm + ')) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
-    PUSH_STRING: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),' + nm + ')) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ns,
+    PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
+    PUSH_STRING: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ns,
     LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + nx + ']',
     STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + nx + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
@@ -281,7 +285,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
     chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
   }
   chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-  return 'local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.mask + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local function ' + nrb + '() local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),' + nm + ') ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  return 'local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
