@@ -1,0 +1,45 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { obfuscate } = require('../index');
+const { normalizeOptions, defaults } = require('../server/core/options');
+const { tool } = require('../server/core/tools');
+
+function runLuau(code) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-resistant-test-'));
+  try {
+    const file = path.join(dir, 'artifact.luau');
+    fs.writeFileSync(file, code);
+    return spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('traceResistant is off by default and included in the max level', () => {
+  assert.equal(defaults.traceResistant, false);
+  assert.equal(normalizeOptions({}).traceResistant, false);
+  assert.equal(normalizeOptions({ protection: 'max' }).traceResistant, true);
+});
+
+test('traceResistant moves runtime state into tables', () => {
+  const guarded = obfuscate('print("ok")', { traceResistant: true });
+  const plain = obfuscate('print("ok")', {});
+  assert.ok(guarded.includes('box.cr'));
+  assert.ok(guarded.includes('s.pt'));
+  assert.ok(!plain.includes('box.cr'));
+  assert.ok(!plain.includes('s.pt'));
+});
+
+test('traceResistant artifacts run correctly on a clean host', () => {
+  const result = runLuau(obfuscate('print("ok")', { traceResistant: true }));
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.ok((result.stdout || '').includes('ok'));
+});
+
+test('max-level build with traceResistant runs correctly', () => {
+  const result = runLuau(obfuscate('print("ok")', { protection: 'max' }));
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.ok((result.stdout || '').includes('ok'));
+});
