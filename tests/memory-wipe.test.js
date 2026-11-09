@@ -47,6 +47,18 @@ test('memory wipe composes with protection max', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'max-wipe\n');
 });
+test('traceResistant antiDumper take release compiles (v3.13.11.1)', () => {
+  const variants = [
+    { antiDumper: true, traceResistant: true },
+    { antiDumper: true, traceResistant: true, antiLogger: true, decoys: true },
+    { protection: 'max' },
+  ];
+  for (const extra of variants) {
+    const result = run(obfuscate('print("tr-wipe")', extra), 'wipe-tr');
+    assert.equal(result.status, 0, JSON.stringify(extra) + ': ' + result.stderr);
+    assert.equal(result.stdout, 'tr-wipe\n');
+  }
+});
 test('memory wipe output changes between builds', () => {
   assert.notEqual(obfuscate('print(1)', { antiDumper: true }), obfuscate('print(1)', { antiDumper: true }));
 });
