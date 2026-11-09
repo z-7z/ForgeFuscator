@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -52,7 +52,6 @@ function tokenize(source) {
     if (ch === '.' && source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
     if (ch === '.') { tokens.push({ t: '.', v: '.' }); i++; continue; }
     if ('+-*/%'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
-    // v3.13.9: comparison operators for control-flow conditions.
     if (ch === '=' ) {
       if (source[i + 1] === '=') { tokens.push({ t: '==', v: '==' }); i += 2; continue; }
       tokens.push({ t: '=', v: '=' }); i++; continue;
@@ -80,382 +79,442 @@ function compileVmProgram(source) {
   if (typeof source !== 'string' || source.length === 0 || source.length > 2048) return null;
   const tokens = tokenize(source);
   if (tokens === null) return null;
-  const ops = [];
-  const vars = new Map();
-  // v3.13.7: globals are resolved at build time into a literal table in the
-  // emitted source (no getfenv/_G — restricted hosts like Delta return nil for
-  // both, which is exactly what broke the old v3.12 attempt).
-  const globals = new Map();
-  const globalIndex = (name) => {
-    if (!globals.has(name)) globals.set(name, globals.size + 1);
-    return globals.get(name);
+  // Shared parse state: the token stream and cursor are common to the root
+  // program and every function body (v3.13.10); each body gets its own
+  // instruction list, register file, jump labels and loop stack.
+  const S = { tokens, p: 0, failed: false, fnDepth: 0 };
+  const makeCtx = (isFunction) => {
+    const ctx = {
+      ops: [], vars: new Map(), labels: new Map(), loopExits: [],
+      globals: new Map(), labelCounter: 0, functions: [],
+      isFunction, returned: false,
+    };
+    ctx.globalIndex = (name) => {
+      if (!ctx.globals.has(name)) ctx.globals.set(name, ctx.globals.size + 1);
+      return ctx.globals.get(name);
+    };
+    return ctx;
   };
-  // v3.13.9: jump labels. The parser emits JMP/JMP_IF_FALSE with a label id;
-  // labels map each id to the op index it should land on, and serialization
-  // resolves them to masked 16-bit byte offsets, so jump targets are never
-  // plaintext addresses in the output.
-  const labels = new Map();
-  let labelCounter = 0;
-  const loopExits = [];
-  const newLabel = () => labelCounter++;
-  const newVar = (name) => {
-    if (!vars.has(name)) vars.set(name, vars.size + 1);
-    return vars.get(name);
-  };
-  let p = 0;
-  let failed = false;
-  const peek = () => tokens[p];
+  const normalizeProgram = (ctx) => ({
+    ops: ctx.ops,
+    varCount: ctx.vars.size,
+    globals: Array.from(ctx.globals.keys()),
+    labels: ctx.labels,
+    functions: ctx.functions.map((f) => ({ params: f.params, program: normalizeProgram(f.program) })),
+  });
+  let cur = makeCtx(false);
+  const peek = () => tokens[S.p];
   const expect = (t) => {
-    if (!failed) {
-      if (!peek() || peek().t !== t) failed = true;
-      else p++;
+    if (!S.failed) {
+      if (!peek() || peek().t !== t) S.failed = true;
+      else S.p++;
     }
   };
   const expectKw = (word) => {
-    if (!failed) {
+    if (!S.failed) {
       const t = peek();
-      if (!t || t.t !== 'id' || t.v !== word) failed = true;
-      else p++;
+      if (!t || t.t !== 'id' || t.v !== word) S.failed = true;
+      else S.p++;
     }
   };
+  const newLabel = () => cur.labelCounter++;
+  const newVar = (name) => {
+    if (!cur.vars.has(name)) cur.vars.set(name, cur.vars.size + 1);
+    return cur.vars.get(name);
+  };
+  // v3.13.10: function literals become nested VM programs. Each body is
+  // compiled to its own instruction stream; the emitted source later wraps
+  // it in a real closure running a nested interpreter, so VM functions are
+  // indistinguishable from host functions on the value stack.
+  function parseFunctionLiteral() {
+    if (S.failed) return;
+    S.p++; // 'function'
+    expect('(');
+    if (S.failed) return;
+    const params = [];
+    if (peek() && peek().t === ')') { S.p++; }
+    else {
+      for (;;) {
+        const t = peek();
+        if (!t || t.t !== 'id' || KEYWORDS.has(t.v)) { S.failed = true; return; }
+        params.push(t.v);
+        S.p++;
+        if (params.length > 32) { S.failed = true; return; }
+        if (peek() && peek().t === ',') { S.p++; continue; }
+        expect(')');
+        if (S.failed) return;
+        break;
+      }
+    }
+    if (S.fnDepth >= 3 || cur.functions.length >= 16) { S.failed = true; return; }
+    S.fnDepth++;
+    const sub = makeCtx(true);
+    for (const name of params) sub.vars.set(name, sub.vars.size + 1);
+    const saved = cur;
+    cur = sub;
+    parseBlock(['end']);
+    cur = saved;
+    S.fnDepth--;
+    if (S.failed) return;
+    expectKw('end');
+    if (S.failed) return;
+    if (sub.ops.length === 0 || sub.vars.size > 200 || sub.globals.size > 100) { S.failed = true; return; }
+    // Reject closures that capture parent locals: such a name would resolve
+    // through the globals table and silently become nil. Falling back to the
+    // normal pipeline keeps behavior correct.
+    for (const g of sub.globals.keys()) {
+      if (saved.vars.has(g)) { S.failed = true; return; }
+    }
+    sub.ops.push({ op: 'HALT' });
+    saved.functions.push({ params: params.length, program: sub });
+    saved.ops.push({ op: 'MAKE_FUNCTION', fnIndex: saved.functions.length - 1 });
+  }
   // v3.13.8: '(' expr (',' expr)* ')' — up to 32 arguments per call.
   function parseArgs() {
     expect('(');
-    if (failed) return 0;
-    if (peek() && peek().t === ')') { p++; return 0; }
+    if (S.failed) return 0;
+    if (peek() && peek().t === ')') { S.p++; return 0; }
     let count = 0;
     for (;;) {
       parseAndOr();
-      if (failed) return 0;
+      if (S.failed) return 0;
       count++;
-      if (count > 32) { failed = true; return 0; }
-      if (peek() && peek().t === ',') { p++; continue; }
+      if (count > 32) { S.failed = true; return 0; }
+      if (peek() && peek().t === ',') { S.p++; continue; }
       expect(')');
-      return failed ? 0 : count;
+      return S.failed ? 0 : count;
     }
   }
   function parsePrimary() {
-    if (failed) return;
+    if (S.failed) return;
     const tok = peek();
-    if (!tok) { failed = true; return; }
-    if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; }
-    else if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; }
-    else if (tok.t === '(') { p++; parseAndOr(); expect(')'); }
+    if (!tok) { S.failed = true; return; }
+    if (tok.t === 'num') { cur.ops.push({ op: 'PUSH_NUMBER', text: tok.v }); S.p++; }
+    else if (tok.t === 'str') { cur.ops.push({ op: 'PUSH_STRING', text: tok.v }); S.p++; }
+    else if (tok.t === '(') { S.p++; parseAndOr(); expect(')'); }
     else if (tok.t === 'id') {
-      if (tok.v === 'true') { ops.push({ op: 'PUSH_TRUE' }); p++; }
-      else if (tok.v === 'false') { ops.push({ op: 'PUSH_FALSE' }); p++; }
-      else if (tok.v === 'nil') { ops.push({ op: 'PUSH_NIL' }); p++; }
-      else if (vars.has(tok.v)) { ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) }); p++; }
-      else { ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) }); p++; }
-    } else { failed = true; return; }
-    // v3.13.8 postfix: property chains, method calls and plain calls are
-    // chainable — math.max(1,2) or obj:WaitForChild("x"):FindFirstChild("y").
-    while (!failed && peek()) {
+      if (tok.v === 'function') { parseFunctionLiteral(); }
+      else if (tok.v === 'true') { cur.ops.push({ op: 'PUSH_TRUE' }); S.p++; }
+      else if (tok.v === 'false') { cur.ops.push({ op: 'PUSH_FALSE' }); S.p++; }
+      else if (tok.v === 'nil') { cur.ops.push({ op: 'PUSH_NIL' }); S.p++; }
+      else if (cur.vars.has(tok.v)) { cur.ops.push({ op: 'LOAD_VAR', idx: cur.vars.get(tok.v) }); S.p++; }
+      else { cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex(tok.v) }); S.p++; }
+    } else { S.failed = true; return; }
+    while (!S.failed && peek()) {
       if (peek().t === '.') {
-        const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
-        ops.push({ op: 'PUSH_STRING', text: nameTok.v });
-        ops.push({ op: 'GET_PROP' });
-        p += 2;
+        const nameTok = tokens[S.p + 1];
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
+        cur.ops.push({ op: 'PUSH_STRING', text: nameTok.v });
+        cur.ops.push({ op: 'GET_PROP' });
+        S.p += 2;
       } else if (peek().t === ':') {
-        const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
-        ops.push({ op: 'DUP' });
-        ops.push({ op: 'PUSH_STRING', text: nameTok.v });
-        ops.push({ op: 'GET_PROP' });
-        p += 2;
+        const nameTok = tokens[S.p + 1];
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
+        cur.ops.push({ op: 'DUP' });
+        cur.ops.push({ op: 'PUSH_STRING', text: nameTok.v });
+        cur.ops.push({ op: 'GET_PROP' });
+        S.p += 2;
         const count = parseArgs();
-        if (failed) return;
-        ops.push({ op: 'CALL_METHOD', count });
+        if (S.failed) return;
+        cur.ops.push({ op: 'CALL_METHOD', count });
       } else if (peek().t === '(') {
         const count = parseArgs();
-        if (failed) return;
-        ops.push({ op: 'CALL', count });
+        if (S.failed) return;
+        cur.ops.push({ op: 'CALL', count });
       } else break;
     }
   }
   function parseUnary() {
-    if (failed) return;
+    if (S.failed) return;
     if (peek() && peek().t === '-') {
-      p++;
-      ops.push({ op: 'PUSH_NUMBER', text: '0' });
+      S.p++;
+      cur.ops.push({ op: 'PUSH_NUMBER', text: '0' });
       parseUnary();
-      ops.push({ op: 'SUB' });
+      cur.ops.push({ op: 'SUB' });
       return;
     }
     if (peek() && peek().t === 'id' && peek().v === 'not') {
-      p++;
+      S.p++;
       parseUnary();
-      ops.push({ op: 'NOT' });
+      cur.ops.push({ op: 'NOT' });
       return;
     }
     parsePrimary();
   }
   function parseMul() {
     parseUnary();
-    while (!failed && peek() && (peek().t === '*' || peek().t === '/' || peek().t === '%')) {
+    while (!S.failed && peek() && (peek().t === '*' || peek().t === '/' || peek().t === '%')) {
       const kind = peek().t;
-      p++;
+      S.p++;
       parseUnary();
-      ops.push({ op: kind === '*' ? 'MUL' : kind === '/' ? 'DIV' : 'MOD' });
+      cur.ops.push({ op: kind === '*' ? 'MUL' : kind === '/' ? 'DIV' : 'MOD' });
     }
   }
   function parseAdd() {
     parseMul();
-    while (!failed && peek() && (peek().t === '+' || peek().t === '-')) {
+    while (!S.failed && peek() && (peek().t === '+' || peek().t === '-')) {
       const kind = peek().t;
-      p++;
+      S.p++;
       parseMul();
-      ops.push({ op: kind === '+' ? 'ADD' : 'SUB' });
+      cur.ops.push({ op: kind === '+' ? 'ADD' : 'SUB' });
     }
   }
   function parseConcat() {
     parseAdd();
-    while (!failed && peek() && peek().t === '..') {
-      p++;
+    while (!S.failed && peek() && peek().t === '..') {
+      S.p++;
       parseAdd();
-      ops.push({ op: 'CONCAT' });
+      cur.ops.push({ op: 'CONCAT' });
     }
   }
-  // v3.13.9: comparison chain — every comparison pushes a real boolean.
   function parseComparison() {
     parseConcat();
-    while (!failed && peek() && ['==', '~=', '<', '>', '<=', '>='].includes(peek().t)) {
+    while (!S.failed && peek() && ['==', '~=', '<', '>', '<=', '>='].includes(peek().t)) {
       const kind = peek().t;
-      p++;
+      S.p++;
       parseConcat();
-      ops.push({ op: kind === '==' ? 'EQ' : kind === '~=' ? 'NE' : kind === '<' ? 'LT' : kind === '<=' ? 'LE' : kind === '>' ? 'GT' : 'GE' });
+      cur.ops.push({ op: kind === '==' ? 'EQ' : kind === '~=' ? 'NE' : kind === '<' ? 'LT' : kind === '<=' ? 'LE' : kind === '>' ? 'GT' : 'GE' });
     }
   }
-  // v3.13.9: and/or with Lua semantics (short-circuit results are the
-  // operand values themselves, exactly like the host language).
   function parseAndOr() {
     parseComparison();
-    while (!failed && peek() && peek().t === 'id' && (peek().v === 'and' || peek().v === 'or')) {
+    while (!S.failed && peek() && peek().t === 'id' && (peek().v === 'and' || peek().v === 'or')) {
       const kw = peek().v;
-      p++;
+      S.p++;
       parseComparison();
-      ops.push({ op: kw === 'and' ? 'AND' : 'OR' });
+      cur.ops.push({ op: kw === 'and' ? 'AND' : 'OR' });
     }
   }
   function store(name) {
-    ops.push({ op: 'STORE_VAR', idx: newVar(name) });
+    cur.ops.push({ op: 'STORE_VAR', idx: newVar(name) });
   }
   function parseBlock(terminators) {
-    while (!failed && p < tokens.length) {
+    while (!S.failed && S.p < tokens.length) {
       const t = peek();
       if (t && t.t === 'id' && terminators.includes(t.v)) return;
       parseStatement();
+      if (S.failed) return;
+      // A RETURN must be the last statement of its block, like Lua.
+      if (cur.returned) {
+        const t2 = peek();
+        if (!t2 || t2.t !== 'id' || !terminators.includes(t2.v)) S.failed = true;
+        return;
+      }
     }
   }
-  // v3.13.9: if/elseif/else/end via inverted jump chains. Each branch ends
-  // with a JMP to the shared exit label; a false condition jumps to the next
-  // branch. No truth-table or pattern visible in the bytecode — just masked
-  // jumps like any other instruction.
   function parseIf() {
-    p++;
+    S.p++;
     const exitLabels = [];
     for (;;) {
       parseAndOr();
-      if (failed) return;
+      if (S.failed) return;
       const falseLabel = newLabel();
-      ops.push({ op: 'JMP_IF_FALSE', label: falseLabel });
+      cur.ops.push({ op: 'JMP_IF_FALSE', label: falseLabel });
       parseBlock(['elseif', 'else', 'end']);
-      if (failed) return;
+      if (S.failed) return;
       const exitLabel = newLabel();
       exitLabels.push(exitLabel);
-      ops.push({ op: 'JMP', label: exitLabel });
-      labels.set(falseLabel, ops.length);
+      cur.ops.push({ op: 'JMP', label: exitLabel });
+      cur.labels.set(falseLabel, cur.ops.length);
       const t = peek();
-      if (t && t.t === 'id' && t.v === 'elseif') { p++; continue; }
+      if (t && t.t === 'id' && t.v === 'elseif') { S.p++; continue; }
       if (t && t.t === 'id' && t.v === 'else') {
-        p++;
+        S.p++;
         parseBlock(['end']);
-        if (failed) return;
+        if (S.failed) return;
       }
       expectKw('end');
-      if (failed) return;
-      for (const el of exitLabels) labels.set(el, ops.length);
+      if (S.failed) return;
+      for (const el of exitLabels) cur.labels.set(el, cur.ops.length);
       return;
     }
   }
   function parseWhile() {
-    p++;
+    S.p++;
     const condLabel = newLabel();
     const exitLabel = newLabel();
-    labels.set(condLabel, ops.length);
+    cur.labels.set(condLabel, cur.ops.length);
     parseAndOr();
-    if (failed) return;
-    ops.push({ op: 'JMP_IF_FALSE', label: exitLabel });
+    if (S.failed) return;
+    cur.ops.push({ op: 'JMP_IF_FALSE', label: exitLabel });
     expectKw('do');
-    if (failed) return;
-    loopExits.push(exitLabel);
+    if (S.failed) return;
+    cur.loopExits.push(exitLabel);
     parseBlock(['end']);
-    loopExits.pop();
-    if (failed) return;
-    ops.push({ op: 'JMP', label: condLabel });
-    labels.set(exitLabel, ops.length);
+    cur.loopExits.pop();
+    if (S.failed) return;
+    cur.ops.push({ op: 'JMP', label: condLabel });
+    cur.labels.set(exitLabel, cur.ops.length);
     expectKw('end');
   }
-  // v3.13.9: numeric for with an optional (possibly negative) step. The
-  // counter, limit and step live in hidden per-loop registers; the direction
-  // test is compiled from ordinary comparison ops, so there is no dedicated
-  // loop instruction to fingerprint.
   function parseFor() {
-    p++;
+    S.p++;
     const nameTok = peek();
-    if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
-    p++;
+    if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
+    S.p++;
     expectKw('=');
-    if (failed) return;
+    if (S.failed) return;
     parseAndOr();
     expectKw(',');
-    if (failed) return;
+    if (S.failed) return;
     parseAndOr();
-    if (failed) return;
-    if (peek() && peek().t === ',') { p++; parseAndOr(); if (failed) return; }
-    else ops.push({ op: 'PUSH_NUMBER', text: '1' });
+    if (S.failed) return;
+    if (peek() && peek().t === ',') { S.p++; parseAndOr(); if (S.failed) return; }
+    else cur.ops.push({ op: 'PUSH_NUMBER', text: '1' });
     expectKw('do');
-    if (failed) return;
-    const base = '__for_' + nameTok.v + '_' + labelCounter++;
+    if (S.failed) return;
+    const base = '__for_' + nameTok.v + '_' + cur.labelCounter++;
     const counterVar = newVar(base + '_i');
     const limitVar = newVar(base + '_limit');
     const stepVar = newVar(base + '_step');
     const userVar = newVar(nameTok.v);
-    // Stack holds [start, limit, step]; store in reverse so each STORE_VAR
-    // pops its own value.
-    ops.push({ op: 'STORE_VAR', idx: stepVar });
-    ops.push({ op: 'STORE_VAR', idx: limitVar });
-    ops.push({ op: 'STORE_VAR', idx: counterVar });
+    cur.ops.push({ op: 'STORE_VAR', idx: stepVar });
+    cur.ops.push({ op: 'STORE_VAR', idx: limitVar });
+    cur.ops.push({ op: 'STORE_VAR', idx: counterVar });
     const condLabel = newLabel();
     const exitLabel = newLabel();
-    labels.set(condLabel, ops.length);
-    // cond: (step >= 0 and counter <= limit) or (step < 0 and counter >= limit)
-    ops.push({ op: 'LOAD_VAR', idx: stepVar });
-    ops.push({ op: 'PUSH_NUMBER', text: '0' });
-    ops.push({ op: 'GE' });
-    ops.push({ op: 'LOAD_VAR', idx: counterVar });
-    ops.push({ op: 'LOAD_VAR', idx: limitVar });
-    ops.push({ op: 'LE' });
-    ops.push({ op: 'AND' });
-    ops.push({ op: 'LOAD_VAR', idx: stepVar });
-    ops.push({ op: 'PUSH_NUMBER', text: '0' });
-    ops.push({ op: 'LT' });
-    ops.push({ op: 'LOAD_VAR', idx: counterVar });
-    ops.push({ op: 'LOAD_VAR', idx: limitVar });
-    ops.push({ op: 'GE' });
-    ops.push({ op: 'AND' });
-    ops.push({ op: 'OR' });
-    ops.push({ op: 'JMP_IF_FALSE', label: exitLabel });
-    ops.push({ op: 'LOAD_VAR', idx: counterVar });
-    ops.push({ op: 'STORE_VAR', idx: userVar });
-    loopExits.push(exitLabel);
+    cur.labels.set(condLabel, cur.ops.length);
+    cur.ops.push({ op: 'LOAD_VAR', idx: stepVar });
+    cur.ops.push({ op: 'PUSH_NUMBER', text: '0' });
+    cur.ops.push({ op: 'GE' });
+    cur.ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    cur.ops.push({ op: 'LOAD_VAR', idx: limitVar });
+    cur.ops.push({ op: 'LE' });
+    cur.ops.push({ op: 'AND' });
+    cur.ops.push({ op: 'LOAD_VAR', idx: stepVar });
+    cur.ops.push({ op: 'PUSH_NUMBER', text: '0' });
+    cur.ops.push({ op: 'LT' });
+    cur.ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    cur.ops.push({ op: 'LOAD_VAR', idx: limitVar });
+    cur.ops.push({ op: 'GE' });
+    cur.ops.push({ op: 'AND' });
+    cur.ops.push({ op: 'OR' });
+    cur.ops.push({ op: 'JMP_IF_FALSE', label: exitLabel });
+    cur.ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    cur.ops.push({ op: 'STORE_VAR', idx: userVar });
+    cur.loopExits.push(exitLabel);
     parseBlock(['end']);
-    loopExits.pop();
-    if (failed) return;
-    ops.push({ op: 'LOAD_VAR', idx: counterVar });
-    ops.push({ op: 'LOAD_VAR', idx: stepVar });
-    ops.push({ op: 'ADD' });
-    ops.push({ op: 'STORE_VAR', idx: counterVar });
-    ops.push({ op: 'JMP', label: condLabel });
-    labels.set(exitLabel, ops.length);
+    cur.loopExits.pop();
+    if (S.failed) return;
+    cur.ops.push({ op: 'LOAD_VAR', idx: counterVar });
+    cur.ops.push({ op: 'LOAD_VAR', idx: stepVar });
+    cur.ops.push({ op: 'ADD' });
+    cur.ops.push({ op: 'STORE_VAR', idx: counterVar });
+    cur.ops.push({ op: 'JMP', label: condLabel });
+    cur.labels.set(exitLabel, cur.ops.length);
     expectKw('end');
   }
   function parseStatement() {
-    if (failed) return;
+    if (S.failed) return;
     const tok = peek();
-    if (!tok) { failed = true; return; }
-    if (tok.t === ';') { p++; return; }
-    if (tok.t !== 'id') { failed = true; return; }
+    if (!tok) { S.failed = true; return; }
+    if (tok.t === ';') { S.p++; return; }
+    if (tok.t !== 'id') { S.failed = true; return; }
     if (tok.v === 'if') { parseIf(); return; }
     if (tok.v === 'while') { parseWhile(); return; }
     if (tok.v === 'for') { parseFor(); return; }
     if (tok.v === 'break') {
-      p++;
-      const exitLabel = loopExits[loopExits.length - 1];
-      if (!exitLabel) { failed = true; return; }
-      ops.push({ op: 'JMP', label: exitLabel });
+      S.p++;
+      const exitLabel = cur.loopExits[cur.loopExits.length - 1];
+      if (!exitLabel) { S.failed = true; return; }
+      cur.ops.push({ op: 'JMP', label: exitLabel });
+      return;
+    }
+    if (tok.v === 'return') {
+      if (!cur.isFunction) { S.failed = true; return; }
+      S.p++;
+      const t = peek();
+      if (t && t.t === 'id' && ['end', 'elseif', 'else'].includes(t.v)) {
+        cur.ops.push({ op: 'PUSH_NIL' });
+      } else {
+        parseAndOr();
+        if (S.failed) return;
+      }
+      cur.ops.push({ op: 'RETURN' });
+      cur.returned = true;
       return;
     }
     if (tok.v === 'local') {
-      const nameTok = tokens[p + 1];
-      if (!nameTok || nameTok.t !== 'id' || nameTok.v === 'local' || nameTok.v === 'print' || KEYWORDS.has(nameTok.v)) { failed = true; return; }
-      p += 2;
+      const t1 = tokens[S.p + 1];
+      if (t1 && t1.t === 'id' && t1.v === 'function') {
+        const nameTok = tokens[S.p + 2];
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
+        S.p += 3;
+        parseFunctionLiteral();
+        if (S.failed) return;
+        store(nameTok.v);
+        return;
+      }
+      if (!t1 || t1.t !== 'id' || t1.v === 'local' || t1.v === 'print' || KEYWORDS.has(t1.v)) { S.failed = true; return; }
+      S.p += 2;
       expect('=');
-      if (failed) return;
+      if (S.failed) return;
       parseAndOr();
-      if (failed) return;
-      store(nameTok.v);
+      if (S.failed) return;
+      store(t1.v);
       return;
     }
     if (tok.v === 'print') {
-      p++;
+      S.p++;
       expect('(');
-      if (failed) return;
+      if (S.failed) return;
       parseAndOr();
       expect(')');
-      if (failed) return;
-      ops.push({ op: 'PRINT' });
+      if (S.failed) return;
+      cur.ops.push({ op: 'PRINT' });
       return;
     }
-    // v3.13.7: obj.prop[.prop...] = expr compiles to a base load
-    // (LOAD_VAR/GET_GLOBAL) + GET_PROP chain, then PUSH_STRING(lastName),
-    // then the value expression, then SET_PROP.
-    if (tokens[p + 1] && tokens[p + 1].t === '.') {
-      let q = p + 1;
+    if (tokens[S.p + 1] && tokens[S.p + 1].t === '.') {
+      let q = S.p + 1;
       let chainOk = true;
       while (tokens[q] && tokens[q].t === '.') {
         if (tokens[q + 1] && tokens[q + 1].t === 'id') q += 2;
         else { chainOk = false; break; }
       }
       if (chainOk && tokens[q] && tokens[q].t === '=') {
-        if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
-        else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
-        p++;
+        if (cur.vars.has(tok.v)) cur.ops.push({ op: 'LOAD_VAR', idx: cur.vars.get(tok.v) });
+        else cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex(tok.v) });
+        S.p++;
         let lastName = null;
-        while (!failed && peek() && peek().t === '.') {
-          const nameTok = tokens[p + 1];
-          if (!nameTok || nameTok.t !== 'id') { failed = true; break; }
+        while (!S.failed && peek() && peek().t === '.') {
+          const nameTok = tokens[S.p + 1];
+          if (!nameTok || nameTok.t !== 'id') { S.failed = true; break; }
           if (lastName !== null) {
-            ops.push({ op: 'PUSH_STRING', text: lastName });
-            ops.push({ op: 'GET_PROP' });
+            cur.ops.push({ op: 'PUSH_STRING', text: lastName });
+            cur.ops.push({ op: 'GET_PROP' });
           }
           lastName = nameTok.v;
-          p += 2;
+          S.p += 2;
         }
-        if (failed || lastName === null) return;
-        ops.push({ op: 'PUSH_STRING', text: lastName });
+        if (S.failed || lastName === null) return;
+        cur.ops.push({ op: 'PUSH_STRING', text: lastName });
         expect('=');
-        if (failed) return;
+        if (S.failed) return;
         parseAndOr();
-        if (failed) return;
-        ops.push({ op: 'SET_PROP' });
+        if (S.failed) return;
+        cur.ops.push({ op: 'SET_PROP' });
         return;
       }
     }
-    // Plain variable assignment: x = expr.
-    if (tokens[p + 1] && tokens[p + 1].t === '=') {
-      p++;
+    if (tokens[S.p + 1] && tokens[S.p + 1].t === '=') {
+      S.p++;
       expect('=');
-      if (failed) return;
+      if (S.failed) return;
       parseAndOr();
-      if (failed) return;
+      if (S.failed) return;
       store(tok.v);
       return;
     }
-    // v3.13.8: call statements — obj:Method(...), obj.prop(...), fn(...).
-    // The result is discarded (POP). Anything that is not a call makes the
-    // whole source fall back to the normal pipeline (nothing is dropped).
     parsePrimary();
-    if (failed) return;
-    const last = ops[ops.length - 1];
-    if (!last || (last.op !== 'CALL' && last.op !== 'CALL_METHOD')) { failed = true; return; }
-    ops.push({ op: 'POP' });
+    if (S.failed) return;
+    const last = cur.ops[cur.ops.length - 1];
+    if (!last || (last.op !== 'CALL' && last.op !== 'CALL_METHOD')) { S.failed = true; return; }
+    cur.ops.push({ op: 'POP' });
   }
   parseBlock([]);
-  if (failed || ops.length === 0 || vars.size > 200 || globals.size > 100) return null;
-  ops.push({ op: 'HALT' });
-  return { ops, varCount: vars.size, globals: Array.from(globals.keys()), labels };
+  if (S.failed || cur.ops.length === 0 || cur.vars.size > 200 || cur.globals.size > 100) return null;
+  cur.ops.push({ op: 'HALT' });
+  return normalizeProgram(cur);
 }
 
 function buildProfile(rand) {
@@ -477,16 +536,12 @@ function buildProfile(rand) {
 function instrSize(instr) {
   if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') return 1 + Buffer.from(instr.text, 'utf8').length;
   if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') return 3;
-  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD') return 2;
+  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'MAKE_FUNCTION') return 2;
   return 1;
 }
 
 function serializeProgram(program, profile) {
   const labels = program.labels instanceof Map ? program.labels : new Map();
-  // v3.13.9: two passes. Pass one records the encoded byte offset of every
-  // instruction so jump labels resolve to masked little-endian offsets;
-  // pass two encodes with the rolling mask. Because instruction sizes are
-  // fixed per opcode, offsets computed in pass one stay valid in pass two.
   const offsets = [];
   let pc = 0;
   for (const instr of program.ops) {
@@ -494,9 +549,6 @@ function serializeProgram(program, profile) {
     pc += instrSize(instr);
   }
   const bytes = [];
-  // v3.13.5: rolling per-byte mask. Each encoded byte advances a 32-bit LCG
-  // and is XORed with the low byte of the new state, so a static single-byte
-  // mask can never be recovered from one decoded instruction.
   let maskState = profile.maskSeed >>> 0;
   const enc = (values) => { for (const value of values) { maskState = (Math.imul(maskState, 1664525) + 1013904223) >>> 0; bytes.push((value ^ (maskState & 255)) & 255); } };
   for (let k = 0; k < program.ops.length; k++) {
@@ -509,6 +561,7 @@ function serializeProgram(program, profile) {
       enc(data);
     } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL') enc([instr.idx]);
     else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD') enc([instr.count]);
+    else if (instr.op === 'MAKE_FUNCTION') enc([instr.fnIndex]);
     else if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') {
       const target = offsets[labels.get(instr.label)];
       if (target === undefined) throw new Error('unknown VM jump label');
@@ -536,12 +589,18 @@ function freshNames(count) {
   return out;
 }
 
-function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) {
-  const names = freshNames(traceResistant ? 31 : 19);
+// v3.13.10: funcDefs carries the compiled function bodies ({params, program})
+// of the program being emitted; funcOpts marks that this emission is itself a
+// function body ({paramCount}), which binds varargs into the register file and
+// returns through the RETURN opcode instead of falling off the end.
+function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
+  const defs = funcDefs || [];
+  const names = freshNames((traceResistant ? 35 : 23) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
   const na = names[15], nfu = names[16], nrs = names[17], nob = names[18];
+  const nrv = names[19], nfnt = names[20], nap = names[21], nak = names[22];
   const literal = '"' + Array.from(bytecode, b => '\\' + String(b).padStart(3, '0')).join('') + '"';
   const dispatch = OPS.slice();
   for (let i = dispatch.length - 1; i > 0; i--) {
@@ -550,15 +609,20 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
     dispatch[i] = dispatch[j];
     dispatch[j] = t;
   }
-  // v3.13.3: with traceResistant the entire interpreter state (bytecode,
-  // mask, program counter, stack pointer, stack, register file and every
-  // per-op temporary) lives in one state table instead of locals, so a
-  // debug.getlocal trace logger sees nothing while the VM runs. The
-  // default path emits exactly the previous code (rule 3).
+  // v3.13.10: each function body becomes a real closure running its own
+  // nested interpreter with the same per-build opcode profile. VM functions
+  // are therefore ordinary host values: they can be passed as arguments,
+  // stored in tables and called from CALL/CALL_METHOD.
+  const factories = defs.map((fd, i) => {
+    const sub = emitVmSource(serializeProgram(fd.program, profile), profile, fd.program.varCount, traceResistant, fd.program.globals, fd.program.functions, { paramCount: fd.params });
+    return 'local function ' + names[(traceResistant ? 35 : 23) + i] + '(...) ' + sub + ' end ';
+  });
+  const factoryTable = defs.length === 0 ? '' : (traceResistant ? '' : 'local ' + nfnt + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[(23) + i]).join(',') + '} ');
   if (traceResistant) {
     const nv = nb, nr = nrb;
     const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24], fe = names[25], fz = names[26];
     const fa = names[27], nfc = names[28], nfr = names[29], nfo = names[30];
+    const frv = names[31], ffn = names[32], fap = names[33], fak = names[34];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -589,6 +653,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
       PUSH_NIL: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=nil',
       JMP: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256',
       JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256 end',
+      MAKE_FUNCTION: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(ffn) + '[' + V(fx) + ']',
+      RETURN: V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 break',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
@@ -603,8 +669,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
     for (const decoy of profile.decoys) {
       chain += ' elseif ' + V(fo) + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
     }
-    chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-    return 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + V(frv) : ' return nil');
+    const stateExtra = (defs.length ? ',' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '}' : '') + (funcOpts ? ',' + frv + '=nil' : '');
+    const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
+    return factories.join('') + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
     PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
@@ -634,6 +702,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
     PUSH_NIL: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=nil',
     JMP: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() ' + npc + '=' + na + '+' + nfu + '*256',
     JMP_IF_FALSE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 if not ' + nrs + ' then ' + npc + '=' + na + '+' + nfu + '*256 end',
+    MAKE_FUNCTION: 'local ' + na + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nfnt + '[' + na + ']',
+    RETURN: nrv + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 break',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {
@@ -648,8 +718,9 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) 
   for (const decoy of profile.decoys) {
     chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
   }
-  chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-  return 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + nrv : ' return nil');
+  const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
+  return factories.join('') + factoryTable + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') ' + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };

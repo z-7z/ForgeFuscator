@@ -15,7 +15,7 @@ test('VM compiler rejects unsupported sources', () => {
   assert.equal(compileVmProgram('local t={1,2}'), null);
   assert.equal(compileVmProgram('for k,v in pairs(t) do end'), null);
   assert.equal(compileVmProgram('repeat print(1) until x'), null);
-  assert.equal(compileVmProgram('local f=function() print(1) end'), null);
+  assert.equal(compileVmProgram('local x=1 local function f() return x end'), null);
   assert.equal(compileVmProgram('x'.repeat(2049)), null);
   assert.equal(compileVmProgram(''), null);
 });
@@ -215,6 +215,44 @@ test('VM control flow runs in luau, plain and trace-resistant (v3.13.9)', () => 
 4
 n
 10');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('VM compiler supports function bodies (v3.13.10)', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local function add(a,b) return a+b end local r = add(2,3) print(r)');
+  assert.ok(program);
+  assert.ok(program.ops.some(o => o.op === 'MAKE_FUNCTION'));
+  assert.equal(program.functions.length, 1);
+  assert.equal(program.functions[0].params, 2);
+  assert.ok(program.functions[0].program.ops.some(o => o.op === 'RETURN'));
+});
+
+test('VM functions run in luau, plain and trace-resistant (v3.13.10)', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { tool } = require('../server/core/tools');
+  for (const tr of [false, true]) {
+    rng.clearBuildSeed();
+    const program = compileVmProgram('local function add(a,b) local s=a+b if s>10 then return s end return s*2 end local function fact(n) if n<=1 then return 1 end return n*fact(n-1) end local function setv(v) holder.box.value=v end local function apply(fn) fn(42) end apply(setv) print(add(2,3)) print(fact(5)) print(holder.box.value) local function outer(a) local function inner(b) return b*2 end return inner(a) end print(outer(21))');
+    const profile = buildProfile(rng);
+    const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, tr, program.globals, program.functions);
+    assert.ok(!source.includes('getfenv'));
+    assert.ok(source.includes('table.pack'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-fn-test-'));
+    try {
+      const file = path.join(dir, 'run.luau');
+      fs.writeFileSync(file, 'holder={box={value=0}}
+' + source);
+      const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(result.stdout.trim(), '10
+120
+42
+42');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
