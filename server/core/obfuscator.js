@@ -228,7 +228,14 @@ function obfuscate(source, options) {
   // through a unique randomly generated op sequence, so reversing one build
   // does not help decrypt any other build.
   const keyCircuit = generateKeyCircuit();
-  const payloadKey = evaluateCircuit(keyCircuit);
+  // v3.13.6 (tripleEncryption): the payload key is split across two
+  // independently generated key circuits. Each verifier chunk reverses only
+  // its own 32-byte share; the real key exists only as the runtime XOR of
+  // both shares. No single extracted key, chunk or circuit decrypts anything.
+  const tripleKeySplit = !!config.tripleEncryption;
+  const keyCircuitB = tripleKeySplit ? generateKeyCircuit() : null;
+  const keyShareA = evaluateCircuit(keyCircuit);
+  const payloadKey = tripleKeySplit ? (() => { const keyShareB = evaluateCircuit(keyCircuitB); return Buffer.from(keyShareA.map((b, i) => b ^ keyShareB[i])); })() : keyShareA;
   const chunkSalt = Buffer.concat([Buffer.from('LUAU-CHUNK-HKDF-v2:'), randomBytes(16)]);
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
@@ -267,6 +274,17 @@ function obfuscate(source, options) {
     // independently HKDF-derived; ChaCha20-Poly1305 and Poly1305 are
     // untouched (rule 1).
     let contentBytes = config.compress ? compressBytes(plainBytes) : plainBytes;
+    // v3.13.6 (tripleEncryption): the third AEAD layer wraps the compressed
+    // bytes first with its own independently HKDF-derived key; the double
+    // layer and the outer envelope then seal the result. Three independently
+    // derived keys protect every derived chunk; the primitives themselves are
+    // untouched (rule 1).
+    const tripleInfo = (config.tripleEncryption && isDerivedPayload) ? Buffer.from('LUAU-TRIPLE-V3:' + role + ':' + ordinal + ':' + bytes.length) : null;
+    if (tripleInfo !== null) {
+      const tripleKeyBytes = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, tripleInfo, 32));
+      const triple = encrypt(contentBytes, tripleKeyBytes, undefined, Buffer.from('LUAU-TRIPLE-V3'));
+      contentBytes = Buffer.concat([triple.tag, triple.nonce, triple.ciphertext]);
+    }
     if (innerInfo !== null) {
       const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
       const inner = encrypt(contentBytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V2'));
@@ -311,6 +329,24 @@ local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,inn
 if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=innerPlain
 innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
+`) : ''}${tripleInfo !== null ? (TR ? `
+s.tt=string.sub(s.pt,1,16)
+s.tn=string.sub(s.pt,17,28)
+s.tc=string.sub(s.pt,29)
+s.tk=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
+s.to,s.tp=pcall(function() return ${decodeExpression}(s.tc,s.tk,s.tn,s.tt,"LUAU-TRIPLE-V3") end)
+if not s.to then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+s.pt=s.tp
+s.tk=nil s.tt=nil s.tn=nil s.tc=nil s.tp=nil
+` : `
+local tripleTag=string.sub(${names.plaintext},1,16)
+local tripleNonce=string.sub(${names.plaintext},17,28)
+local tripleCt=string.sub(${names.plaintext},29)
+local tripleKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
+local tripleOk,triplePlain=pcall(function() return ${decodeExpression}(tripleCt,tripleKey,tripleNonce,tripleTag,"LUAU-TRIPLE-V3") end)
+if not tripleOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=triplePlain
+tripleKey=nil tripleTag=nil tripleNonce=nil tripleCt=nil triplePlain=nil
 `) : ''}${config.compress ? `${TR ? 's.pt' : names.plaintext}=${runtimeNames.inflate}(${TR ? 's.pt' : names.plaintext})` : ''}
 ${TR ? 's.k=nil' : 'reconstructedKey=nil'}
 ${config.antiTamper ? `if #${TR ? 's.pt' : names.plaintext}~=${header.length + bytes.length} or string.sub(${TR ? 's.pt' : names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
@@ -344,6 +380,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
   const verifierID = needsEngine ? seal(compile(emitCircuitSource(keyCircuit)), 'verifier') : null;
+  const verifierIDB = (needsEngine && tripleKeySplit) ? seal(compile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const payloadPolicy = regionPolicy(bytecode.length, { enabled: config.lazyRegions, hybrid: Boolean(hybrid) });
@@ -358,7 +395,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const payloadID = payloadIDs[0];
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
-  const runtimeOrder = [verifierID, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : [])].filter(id => id !== null);
+  const runtimeOrder = [verifierID, verifierIDB, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : [])].filter(id => id !== null);
   const terminalIDs = hybrid ? [payloadID, sourceID] : (lazyPayload ? [] : [payloadID]);
   const stateSeed = buildRng.randomBytes(4).readUInt32LE(0);
   const stateTrace = [];
@@ -465,8 +502,11 @@ ${checkpoint}
 return engine[${slots.load}](bytes,env,settings)
 end
 ${needsEngine ? `local verifier=interpret(${runtimeNames.take}(${verifierID}),environment)
-${runtimeNames.derived}=verifier()
-verifier=nil` : ''}
+${tripleKeySplit ? `local verifierB=interpret(${runtimeNames.take}(${verifierIDB}),environment)
+local shareA=verifier() local shareB=verifierB() verifier=nil verifierB=nil
+local shareOut=table.create(32) for i=1,32 do shareOut[i]=string.char(bit32.bxor(string.byte(shareA,i),string.byte(shareB,i))) end
+${runtimeNames.derived}=table.concat(shareOut)` : `${runtimeNames.derived}=verifier()
+verifier=nil`}` : ''}
 `;
   if (hybrid) {
     body += `local nativeLoader=environment[${luaStr(Buffer.from('__xor_loadbytecode'))}]
