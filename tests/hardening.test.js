@@ -88,3 +88,17 @@ test('Hybrid never masks a failing native adapter with source fallback', () => {
   assert.equal(r.stdout,'');
   assert.match(r.stderr,/adapter-failed/);
 });
+
+test('Anti Hook rejects a pre-installed debug hook when the host exposes one', () => {
+  const prefix='local hooked=false;if type(debug)=="table" and type(debug.sethook)=="function" then debug.sethook(function() end,"l") hooked=true end;if not hooked then print("SKIP") return end;';
+  const r=run(prefix+obfuscate('print("executed")',{antiHook:true}));
+  if (r.stdout.trim()==='SKIP') return;
+  assert.notEqual(r.status,0,r.stdout+r.stderr);
+  assert.equal(r.stdout,'');
+  assert.match(r.stderr,/Runtime hook detected/);
+});
+test('Anti Hook accepts a stock runtime without any debug hook', () => {
+  const r=run(obfuscate('print(42)',{antiHook:true}));
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(r.stdout,'42\n');
+});
