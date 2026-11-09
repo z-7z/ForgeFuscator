@@ -43,3 +43,26 @@ test('max-level build with traceResistant runs correctly', () => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.ok((result.stdout || '').includes('ok'));
 });
+
+const { compileVmProgram, buildProfile, serializeProgram, emitVmSource } = require('../server/core/custom-vm');
+const buildRng = require('../server/core/rng');
+
+test('traceResistant VM keeps the interpreter state inside a single table', () => {
+  const program = compileVmProgram('local a=2 a=a*21 print(a)');
+  assert.notEqual(program, null);
+  const profile = buildProfile(buildRng);
+  const guarded = emitVmSource(serializeProgram(program, profile), profile, program.varCount, true);
+  assert.equal((guarded.match(/local /g) || []).length, 2);
+  const plainProfile = buildProfile(buildRng);
+  const plain = emitVmSource(serializeProgram(program, plainProfile), plainProfile, program.varCount, false);
+  assert.ok((plain.match(/local /g) || []).length > 6);
+});
+
+test('traceResistant VM program computes and prints correctly', () => {
+  const program = compileVmProgram('local a=2 a=a*21 print(a)');
+  const profile = buildProfile(buildRng);
+  const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, true);
+  const result = runLuau(source);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.stdout.trim(), '42');
+});
