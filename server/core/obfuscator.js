@@ -205,6 +205,10 @@ function obfuscate(source, options) {
   const chunks = [];
   const chunkTarget = (config.compact ? 3 + (buildRng.randomBytes(1)[0] % 3) : 5 + (buildRng.randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0);
   const timerThreshold = config.antiDumper ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0;
+  // v3.13.11 (memory wipe): plausible random bytes left in consumed chunk
+  // slots (sinkhole) — a dumper scanning the table sees garbage ciphertext
+  // instead of holes that reveal consumption order.
+  const sinkholeJunk = config.antiDumper ? Buffer.from(buildRng.randomBytes(48 + (buildRng.randomBytes(1)[0] % 113))) : null;
   const TR = config.traceResistant;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
@@ -430,6 +434,12 @@ print("[session] token:${antiLoggerDecoys[1]}")
 error(string.rep(string.char(237),64),0)
 end
 end` : '';
+
+  // v3.13.11 (memory wipe): full teardown right before the entry closure
+  // runs — engine, settings, derived key, AEAD decoder, KDF, bootstrap key
+  // and inflate helper are released along with every remaining chunk slot, so
+  // nothing decryptable survives in memory while the payload executes.
+  const memoryWipe = config.antiDumper ? `engine=nil settings=nil ${runtimeNames.kdf}=nil ${runtimeNames.derived}=nil ${bootstrapKeyName}=nil ${decoderName}=nil${config.compress ? ' ' + runtimeNames.inflate + '=nil' : ''} for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end` : '';
   const checkpoint = [config.antiHook ? 'verifyRuntime()' : '', config.antiEnvProbe ? 'verifyEnv()' : '', config.antiLogger ? 'verifyLogger()' : ''].filter(Boolean).join(' ');
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
@@ -485,12 +495,12 @@ ${config.traceResistant ? `box.cr=box.nr
 box.rd=${runtimeNames.chunks}[index]` : `chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]`}
 if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-${runtimeNames.chunks}[index]=nil
+${config.antiDumper ? `${runtimeNames.chunks}[index]=function() return ${luaStr(sinkholeJunk)} end` : `${runtimeNames.chunks}[index]=nil`}
 ${config.traceResistant ? `box.ok,box.bt=pcall(box.rd) if not box.ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(box.bt,0) end` : `local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end`}
 ${checkpoint}
 if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 ${config.bogusFlow ? `if string.len(${config.traceResistant ? 'box.bt' : 'bytes'})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
-return ${config.traceResistant ? 'box.bt' : 'bytes'}
+return ${config.traceResistant ? (config.antiDumper ? 'local out=box.bt box.rd=nil box.bt=nil return out' : 'box.bt') : 'bytes'}
 end
 local engine,settings
 local function interpret(bytes,env)
@@ -531,9 +541,11 @@ entry,message=sourceLoader(${runtimeNames.take}(${sourceID}))
 if type(entry)=="function" then setfenv(entry,nativeEnvironment) end
 end
 if type(entry)~="function" then error(message or "${runtimeError('E58', 'Native code load failed')}",0) end
+${memoryWipe}
 ${checkpoint}
 ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
   } else body += `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)
+${memoryWipe}
 ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
   // Keep generated symbol calls independent from ordinary bootstrap strings.
   // Re-encoding strings after envelope expressions are emitted would add nested
