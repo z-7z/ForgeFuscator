@@ -58,3 +58,48 @@ test('VM emitted interpreter is single-line Luau source', () => {
   assert.ok(source.includes('while true do'));
   assert.ok(source.includes('bit32.bxor'));
 });
+test('VM encoding uses a rolling per-byte mask (v3.13.5)', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local a=2 a=a*21 print(a)');
+  const profile = buildProfile(rng);
+  const bytes = serializeProgram(program, profile);
+  assert.ok(profile.maskSeed >= 0 && profile.maskSeed <= 4294967295);
+  let state = profile.maskSeed >>> 0;
+  const decoded = Array.from(bytes, b => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return b ^ (state & 255); });
+  assert.equal(decoded[0], profile.opcode.PUSH_NUMBER);
+  assert.equal(decoded[1], 1);
+  assert.equal(decoded[2], 50);
+});
+
+test('VM interpreters advance the rolling mask per byte', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('print("vm")');
+  const profile1 = buildProfile(rng);
+  const plain = emitVmSource(serializeProgram(program, profile1), profile1, program.varCount, false);
+  assert.ok(plain.includes('%4294967296'));
+  assert.ok(plain.includes('bit32.band('));
+  const profile2 = buildProfile(rng);
+  const guarded = emitVmSource(serializeProgram(program, profile2), profile2, program.varCount, true);
+  assert.ok(guarded.includes('%4294967296'));
+  assert.ok(guarded.includes('bit32.band('));
+});
+
+test('VM non-traceResistant interpreter runs with the rolling mask', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { tool } = require('../server/core/tools');
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local a=2 a=a*21 print(a)');
+  const profile = buildProfile(rng);
+  const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-mask-test-'));
+  try {
+    const file = path.join(dir, 'run.luau');
+    fs.writeFileSync(file, source);
+    const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(result.stdout.trim(), '42');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
