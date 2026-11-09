@@ -492,9 +492,9 @@ if type(entry)=="function" then setfenv(entry,nativeEnvironment) end
 end
 if type(entry)~="function" then error(message or "${runtimeError('E58', 'Native code load failed')}",0) end
 ${checkpoint}
-return entry(...)`;
+${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
   } else body += `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)
-return entry(...)`;
+${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
   // Keep generated symbol calls independent from ordinary bootstrap strings.
   // Re-encoding strings after envelope expressions are emitted would add nested
   // chain calls whose runtime order differs from the encoding order.
