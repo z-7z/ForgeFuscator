@@ -110,14 +110,16 @@ test('VM compiler supports globals and property chains (v3.13.7)', () => {
   assert.ok(program.ops.some(o => o.op === 'GET_GLOBAL'));
   assert.ok(program.ops.some(o => o.op === 'GET_PROP'));
   assert.ok(program.ops.some(o => o.op === 'SET_PROP'));
+  assert.deepEqual(program.globals, ['workspace']);
   const profile = buildProfile(rng);
   const bytes = serializeProgram(program, profile);
   let state = profile.maskSeed >>> 0;
   const decoded = Array.from(bytes, b => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return b ^ (state & 255); });
   assert.equal(decoded[0], profile.opcode.GET_GLOBAL);
+  assert.equal(decoded[1], 1);
 });
 
-test('VM globals and properties run in luau (v3.13.7)', () => {
+test('VM globals and properties run in luau without getfenv (v3.13.7)', () => {
   const { spawnSync } = require('node:child_process');
   const fs = require('node:fs');
   const os = require('node:os');
@@ -127,7 +129,10 @@ test('VM globals and properties run in luau (v3.13.7)', () => {
     rng.clearBuildSeed();
     const program = compileVmProgram('holder.box.value = 21 local a = holder.box.value local b = a * 2 print(b) print(holder.box.value)');
     const profile = buildProfile(rng);
-    const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, tr);
+    const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, tr, program.globals);
+    assert.ok(!source.includes('getfenv'));
+    assert.ok(!source.includes('_G'));
+    assert.ok(source.includes('[1]=holder'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-prop-test-'));
     try {
       const file = path.join(dir, 'run.luau');
