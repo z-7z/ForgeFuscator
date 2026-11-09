@@ -103,7 +103,7 @@ if (!isMainThread) {
     } catch (error) {
       const requestId = require('node:crypto').randomUUID();
       console.error(`[${requestId}] request failed`, error);
-      json(res, error.statusCode || 400, { error: error.message || `Request failed. Reference: ${requestId}` });
+      json(res, error.statusCode || 400, { error: process.env.NODE_ENV === 'production' ? `Request failed. Reference: ${requestId}` : error.message });
     }
   });
   server.requestTimeout = 200000;

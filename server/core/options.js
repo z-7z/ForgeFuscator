@@ -1,4 +1,4 @@
-const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, controlFlowPartial: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, stringSplit: false, compress: false, decoys: false, bogusFlow: false, seed: null, randomVM: false, doubleEncryption: false, antiEnvProbe: false, silentCorrupt: false, watermark: null });
+const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, controlFlowPartial: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, stringSplit: false, compress: false, decoys: false, bogusFlow: false, seed: null, randomVM: false, doubleEncryption: false, antiEnvProbe: false });
 // Ready-made option bundles. Every value must be a known boolean option;
 // presets never change defaults and are applied only when explicitly selected.
 const PRESETS = Object.freeze({
@@ -13,23 +13,16 @@ const PRESETS = Object.freeze({
 const PROTECTION_LEVELS = Object.freeze({
   fast: Object.freeze({ compact: true, compress: true }),
   balanced: Object.freeze({ ...PRESETS.balanced, antiEnvProbe: true }),
-  max: Object.freeze({ ...PRESETS.max, antiEnvProbe: true, randomVM: true, doubleEncryption: true, silentCorrupt: true }),
+  max: Object.freeze({ ...PRESETS.max, antiEnvProbe: true, randomVM: true, doubleEncryption: true }),
   roblox: Object.freeze({ ...PRESETS.roblox, antiEnvProbe: true })
 });
 function normalizeOptions(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Options must be an object.');
   let protection = null;
-  let watermark = null;
   for (const [key, value] of Object.entries(options)) {
     if (key === 'seed') {
       if (value !== null && typeof value !== 'string' && typeof value !== 'number') throw new Error('Option seed must be a string, number or null.');
       if (value !== null && (String(value).length === 0 || String(value).length > 64)) throw new Error('Option seed must be 1 to 64 characters.');
-      continue;
-    }
-    if (key === 'watermark') {
-      if (value !== null && typeof value !== 'string') throw new Error('Option watermark must be a string or null.');
-      if (value !== null && (value.length === 0 || value.length > 64)) throw new Error('Option watermark must be 1 to 64 characters.');
-      watermark = value;
       continue;
     }
     if (key === 'protection') {
@@ -41,6 +34,6 @@ function normalizeOptions(options = {}) {
     if (!Object.hasOwn(defaults, key)) throw new Error('Unknown option: ' + key);
     if (typeof value !== 'boolean') throw new Error('Option must be boolean: ' + key);
   }
-  return { ...defaults, ...(protection ? PROTECTION_LEVELS[protection] : {}), ...(watermark !== null ? { watermark } : {}), ...options };
+  return { ...defaults, ...(protection ? PROTECTION_LEVELS[protection] : {}), ...options };
 }
 module.exports = { defaults, normalizeOptions, PRESETS, PROTECTION_LEVELS };

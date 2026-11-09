@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--protection', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions', '--silent-corrupt', '--watermark']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--protection', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   let presetName = null;
@@ -25,13 +25,6 @@ try {
     if (!seedValue || seedValue.startsWith('--')) throw new Error('--seed expects a value: up to 64 characters');
     args.splice(seedIndex, 2);
   }
-  let watermarkValue = null;
-  const watermarkIndex = args.indexOf('--watermark');
-  if (watermarkIndex !== -1) {
-    watermarkValue = args[watermarkIndex + 1];
-    if (!watermarkValue || watermarkValue.startsWith('--')) throw new Error('--watermark expects an id: up to 64 characters');
-    args.splice(watermarkIndex, 2);
-  }
   const flags = args.filter(a => a.startsWith('--'));
   const positional = args.filter(a => !a.startsWith('--'));
   const unknown = flags.filter(f => !FLAGS.has(f));
@@ -42,8 +35,7 @@ try {
  + '  Protection: --protection fast|balanced|max|roblox (recommended)'
     + '  Size: --compact --compress --decoys'
     + '  Host: --roblox'
-    + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-dumper --anti-constant --bogus-flow --string-split --random-vm --double-encrypt --silent-corrupt'
- + '  Trace: --watermark <id>'
+    + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-dumper --anti-constant --bogus-flow --string-split --random-vm --double-encrypt'
     + '  VM: --visible-vm'
     + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions'
     + '  Repro: --seed <value> --watch');
@@ -62,8 +54,6 @@ try {
   if (flags.includes('--string-split')) options.stringSplit = true;
   if (flags.includes('--random-vm')) options.randomVM = true;
   if (flags.includes('--double-encrypt')) options.doubleEncryption = true;
-  if (flags.includes('--silent-corrupt')) options.silentCorrupt = true;
-  if (watermarkValue !== null) options.watermark = watermarkValue;
   if (seedValue !== null) options.seed = seedValue;
   if (flags.includes('--visible-vm')) options.hideVM = false;
   if (flags.includes('--no-anti-tamper')) options.antiTamper = false;

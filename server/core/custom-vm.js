@@ -1,16 +1,14 @@
 const rng = require('./rng');
 
-// Randomized bytecode VM (v3.8, extended in v3.12). A supported source subset
-// (local and global variables, arithmetic with precedence, string concat,
-// property access, global references, plain calls and method calls) is
+// Randomized bytecode VM (v3.8). A supported source subset (variable
+// assignments, arithmetic with precedence, string concat, print) is
 // recompiled into instructions for a per-build VM: shuffled opcodes,
-// XOR-masked instruction encoding (including the embedded name table), a
-// randomly padded register file, randomized dispatch order and decoy
-// opcodes. Everything below uses the build rng, so --seed replays the VM
-// structure while unseeded builds stay CSPRNG. Encryption material never
-// flows through here.
+// XOR-masked instruction encoding, a randomly padded register file,
+// randomized dispatch order and decoy opcodes. Everything below uses
+// the build rng, so --seed replays the VM structure while unseeded
+// builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'PUSH_GLOBAL', 'INDEX_PROP', 'CALL', 'METHOD_CALL', 'POP'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -20,7 +18,7 @@ function tokenize(source) {
     const ch = source[i];
     if (/\s/.test(ch)) { i++; continue; }
     if (ch === ';') { tokens.push({ t: ';', v: ';' }); i++; continue; }
-    if (ch === '(' || ch === ')' || ch === ',') { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if (ch === '(' || ch === ')') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch >= '0' && ch <= '9') {
       const m = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(source.slice(i));
       if (!m) return null;
@@ -50,11 +48,7 @@ function tokenize(source) {
       if (!m) return null;
       tokens.push({ t: 'id', v: m[0] }); i += m[0].length; continue;
     }
-    if (ch === '.') {
-      if (source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
-      tokens.push({ t: '.', v: '.' }); i++; continue;
-    }
-    if (ch === ':') { tokens.push({ t: ':', v: ':' }); i++; continue; }
+    if (ch === '.' && source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
     if ('+-*/%'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === '=') {
       if (source[i + 1] === '=') return null;
@@ -66,13 +60,11 @@ function tokenize(source) {
 }
 
 function compileVmProgram(source) {
-  if (typeof source !== 'string' || source.length === 0 || source.length > 8192) return null;
+  if (typeof source !== 'string' || source.length === 0 || source.length > 2048) return null;
   const tokens = tokenize(source);
   if (tokens === null) return null;
   const ops = [];
   const vars = new Map();
-  const names = [];
-  const nameIdx = new Map();
   let p = 0;
   let failed = false;
   const peek = () => tokens[p];
@@ -82,71 +74,15 @@ function compileVmProgram(source) {
       else p++;
     }
   };
-  const internName = (name) => {
-    const data = Buffer.from(name, 'utf8');
-    if (data.length === 0 || data.length > 255 || names.length >= 255) { failed = true; return 0; }
-    if (!nameIdx.has(name)) { nameIdx.set(name, names.length); names.push(name); }
-    return nameIdx.get(name);
-  };
-  const pushGlobal = (name) => { if (KEYWORDS.has(name)) { failed = true; return; } ops.push({ op: 'PUSH_GLOBAL', name, idx: internName(name) }); };
-  function parsePostfix() {
-    if (failed) return;
-    for (;;) {
-      const tok = peek();
-      if (!tok) return;
-      if (tok.t === '.') {
-        const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
-        ops.push({ op: 'INDEX_PROP', name: nameTok.v, idx: internName(nameTok.v) });
-        p += 2;
-        continue;
-      }
-      if (tok.t === ':') {
-        const nameTok = tokens[p + 1];
-        if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
-        p += 2;
-        expect('(');
-        if (failed) return;
-        ops.push({ op: 'METHOD_CALL', name: nameTok.v, idx: internName(nameTok.v), argn: parseArgs() });
-        continue;
-      }
-      if (tok.t === '(') {
-        p++;
-        ops.push({ op: 'CALL', argn: parseArgs() });
-        continue;
-      }
-      return;
-    }
-  }
-  function parseArgs() {
-    if (failed) return 0;
-    if (peek() && peek().t === ')') { p++; return 0; }
-    let argn = 0;
-    for (;;) {
-      parseConcat();
-      if (failed) return 0;
-      argn++;
-      if (argn > 200) { failed = true; return 0; }
-      const tok = peek();
-      if (tok && tok.t === ',') { p++; continue; }
-      if (tok && tok.t === ')') { p++; return argn; }
-      failed = true; return 0;
-    }
-  }
   function parsePrimary() {
     if (failed) return;
     const tok = peek();
     if (!tok) { failed = true; return; }
-    if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; }
-    else if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; }
-    else if (tok.t === '(') { p++; parseConcat(); expect(')'); }
-    else if (tok.t === 'id') {
-      if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
-      else pushGlobal(tok.v);
-      p++;
-    }
-    else { failed = true; return; }
-    parsePostfix();
+    if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; return; }
+    if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; return; }
+    if (tok.t === '(') { p++; parseConcat(); expect(')'); return; }
+    if (tok.t === 'id' && vars.has(tok.v)) { ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) }); p++; return; }
+    failed = true;
   }
   function parseUnary() {
     if (failed) return;
@@ -196,7 +132,7 @@ function compileVmProgram(source) {
     if (tok.t !== 'id') { failed = true; break; }
     if (tok.v === 'local') {
       const nameTok = tokens[p + 1];
-      if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { failed = true; break; }
+      if (!nameTok || nameTok.t !== 'id' || nameTok.v === 'local' || nameTok.v === 'print') { failed = true; break; }
       p += 2;
       expect('=');
       if (failed) break;
@@ -205,24 +141,26 @@ function compileVmProgram(source) {
       store(nameTok.v);
       continue;
     }
-    const next = tokens[p + 1];
-    if (next && next.t === '=') {
-      p += 2;
-      parseConcat();
+    if (tok.v === 'print') {
+      p++;
+      expect('(');
       if (failed) break;
-      store(tok.v);
+      parseConcat();
+      expect(')');
+      if (failed) break;
+      ops.push({ op: 'PRINT' });
       continue;
     }
-    if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
-    else pushGlobal(tok.v);
     p++;
-    parsePostfix();
+    expect('=');
     if (failed) break;
-    ops.push({ op: 'POP' });
+    parseConcat();
+    if (failed) break;
+    store(tok.v);
   }
   if (failed || ops.length === 0 || vars.size > 200) return null;
   ops.push({ op: 'HALT' });
-  return { ops, varCount: vars.size, names };
+  return { ops, varCount: vars.size };
 }
 
 function buildProfile(rand) {
@@ -244,14 +182,6 @@ function buildProfile(rand) {
 function serializeProgram(program, profile) {
   const bytes = [];
   const enc = (values) => { for (const value of values) bytes.push((value ^ profile.mask) & 255); };
-  const names = program.names || [];
-  enc([names.length]);
-  for (const name of names) {
-    const data = Buffer.from(name, 'utf8');
-    if (data.length === 0 || data.length > 255) throw new Error('VM name out of range');
-    enc([data.length]);
-    enc(data);
-  }
   for (const instr of program.ops) {
     enc([profile.opcode[instr.op]]);
     if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') {
@@ -260,9 +190,6 @@ function serializeProgram(program, profile) {
       enc([data.length]);
       enc(data);
     } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR') enc([instr.idx]);
-    else if (instr.op === 'PUSH_GLOBAL' || instr.op === 'INDEX_PROP') enc([instr.idx]);
-    else if (instr.op === 'CALL') enc([instr.argn]);
-    else if (instr.op === 'METHOD_CALL') enc([instr.idx, instr.argn]);
   }
   if (bytes.length === 0) throw new Error('empty VM program');
   return Buffer.from(bytes);
@@ -285,14 +212,11 @@ function freshNames(count) {
   return out;
 }
 
-function emitVmSource(bytecode, profile, varCount, globalNames) {
-  const globals = globalNames || [];
-  let names;
-  do { names = freshNames(19); } while (globals.some(g => names.includes(g.name)));
+function emitVmSource(bytecode, profile, varCount) {
+  const names = freshNames(13);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
-  const nk = names[10], nx = names[11], ny = names[12], ntab = names[13], na = names[14];
-  const nf = names[15], narg = names[16], nrec = names[17], nenv = names[18];
+  const nk = names[10], nx = names[11], ny = names[12];
   const literal = '"' + Array.from(bytecode, b => '\\' + String(b).padStart(3, '0')).join('') + '"';
   const dispatch = OPS.slice();
   for (let i = dispatch.length - 1; i > 0; i--) {
@@ -307,11 +231,6 @@ function emitVmSource(bytecode, profile, varCount, globalNames) {
     LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + nx + ']',
     STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + nx + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
-    PUSH_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nenv + '[' + nx + ']',
-    INDEX_PROP: 'local ' + nx + '=' + nrb + '() ' + nst + '[' + nsp + ']=' + nst + '[' + nsp + '][' + ntab + '[' + nx + ']]',
-    CALL: 'local ' + narg + '=' + nrb + '() local ' + nf + '=' + nst + '[' + nsp + '-' + narg + '] local ' + na + '=table.create(' + narg + ') for ' + nk + '=1,' + narg + ' do ' + na + '[' + nk + ']=' + nst + '[' + nsp + '-' + narg + '+' + nk + '] end ' + nsp + '=' + nsp + '-' + narg + ' ' + nst + '[' + nsp + ']=' + nf + '(table.unpack(' + na + ',1,' + narg + '))',
-    METHOD_CALL: 'local ' + nx + '=' + nrb + '() local ' + narg + '=' + nrb + '() local ' + nrec + '=' + nst + '[' + nsp + '-' + narg + '] local ' + nf + '=' + nrec + '[' + ntab + '[' + nx + ']] local ' + na + '=table.create(' + narg + '+1) ' + na + '[1]=' + nrec + ' for ' + nk + '=1,' + narg + ' do ' + na + '[' + nk + '+1]=' + nst + '[' + nsp + '-' + narg + '+' + nk + '] end ' + nsp + '=' + nsp + '-' + narg + ' ' + nst + '[' + nsp + ']=' + nf + '(table.unpack(' + na + ',1,' + narg + '+1))',
-    POP: '' + nsp + '=' + nsp + '-1',
     HALT: 'break',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
@@ -328,9 +247,7 @@ function emitVmSource(bytecode, profile, varCount, globalNames) {
     chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
   }
   chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-  const globalPrefix = 'local ' + nenv + '={}' + globals.map(g => ' ' + nenv + '[' + g.idx + ']=' + g.name).join('');
-  const prelude = globalPrefix + ' local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.mask + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + ntab + '={} local function ' + nrb + '() local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),' + nm + ') ' + npc + '=' + npc + '+1 return ' + nx + ' end do local ' + nk + '=' + nrb + '() for ' + nx + '=1,' + nk + ' do local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + ny + '=1,' + nlen + ' do ' + ns + '=' + ns + '..string.char(' + nrb + '()) end ' + ntab + '[' + nx + ']=' + ns + ' end end';
-  return prelude + ' while true do local ' + nop + '=' + nrb + '() ' + chain;
+  return 'local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.mask + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local function ' + nrb + '() local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),' + nm + ') ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
