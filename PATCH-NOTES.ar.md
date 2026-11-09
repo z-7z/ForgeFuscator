@@ -49,6 +49,14 @@ Roblox APIs وnative `__namecall` تحتاج اختبارًا داخل المض�
 لا يمكن ضمان إخفاء VM تمامًا أو منع اعتراض `loadstring` وفك التشفير على جهاز يملكه المحلل. لم تُضف حماية ضد كل أدوات التحليل ولا وعد بتكافؤ Luraph/Prometheus.
 
 
+## v3.13.11.2 — مصفوفة توافق LuaU كاملة (اختبارات)
+
+- توسيع تغطية الاختبارات: كل خيار أُضيف بعد v3.13 (antiDumper، traceResistant، antiLogger، antiEnvProbe، decoys، compress، compact، bogusFlow، antiConstant، stringSplit، randomVM، doubleEncryption، tripleEncryption، coroutineIsolate) صار يُختبر فوق قاعدة antiDumper+traceResistant — التركيبة نفسها التي سرّبت خطأ `return local` في v3.13.11 دون أن يكشفها CI.
+- اختبار صريح أن ناتج robloxMode لا يحتوي أبدًا `setfenv` أو `loadstring` أو `debug.` — أي تسرب لمكتبات Lua 5.x غير المتاحة في Roblox يفشل البناء فورًا.
+- التأكيد أن تعبير `return local` غير الصالح لا يصل الناتج أبدًا.
+- كل مستويات الحماية (fast/balanced/max/roblox) تُبنى وتُشغّل فعليًا داخل CI.
+- بدون أي تغيير على الكود المشغّل (اختبارات فقط — قاعدة 3)؛ التشفير لم يُلمس (قاعدة 1).
+
 ## v3.13.11.1 — إصلاح حار (Hotfix): traceResistant + antiDumper
 
 - إصلاح خطأ بناء حرج: مسار traceResistant مع antiDumper كان يولّد `return local out=...` — تعبير غير صالح في LuaU يكسر تحليل الـ wrapper بالكامل (unexpected token `local`) ويفشل أي بناء يجمع الخيارين معًا (مثل Protection: Max).
