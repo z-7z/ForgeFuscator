@@ -166,7 +166,7 @@ function obfuscate(source, options) {
     const vmProgram = compileVmProgram(source);
     if (vmProgram !== null) {
       const vmProfile = buildProfile(buildRng);
-      compileSource = emitVmSource(serializeProgram(vmProgram, vmProfile), vmProfile, vmProgram.varCount, !!config.traceResistant);
+      compileSource = emitVmSource(serializeProgram(vmProgram, vmProfile), vmProfile, vmProgram.varCount, !!config.traceResistant, vmProgram.globals);
       bytecode = compile(compileSource);
       vmApplied = true;
     } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: source outside the supported VM subset');

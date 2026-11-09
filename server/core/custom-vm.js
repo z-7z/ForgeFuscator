@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -49,6 +49,7 @@ function tokenize(source) {
       tokens.push({ t: 'id', v: m[0] }); i += m[0].length; continue;
     }
     if (ch === '.' && source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
+    if (ch === '.') { tokens.push({ t: '.', v: '.' }); i++; continue; }
     if ('+-*/%'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === '=') {
       if (source[i + 1] === '=') return null;
@@ -65,6 +66,14 @@ function compileVmProgram(source) {
   if (tokens === null) return null;
   const ops = [];
   const vars = new Map();
+  // v3.13.7: globals are resolved at build time into a literal table in the
+  // emitted source (no getfenv/_G — restricted hosts like Delta return nil for
+  // both, which is exactly what broke the old v3.12 attempt).
+  const globals = new Map();
+  const globalIndex = (name) => {
+    if (!globals.has(name)) globals.set(name, globals.size + 1);
+    return globals.get(name);
+  };
   let p = 0;
   let failed = false;
   const peek = () => tokens[p];
@@ -81,7 +90,19 @@ function compileVmProgram(source) {
     if (tok.t === 'num') { ops.push({ op: 'PUSH_NUMBER', text: tok.v }); p++; return; }
     if (tok.t === 'str') { ops.push({ op: 'PUSH_STRING', text: tok.v }); p++; return; }
     if (tok.t === '(') { p++; parseConcat(); expect(')'); return; }
-    if (tok.t === 'id' && vars.has(tok.v)) { ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) }); p++; return; }
+    if (tok.t === 'id') {
+      if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
+      else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
+      p++;
+      while (!failed && peek() && peek().t === '.') {
+        const nameTok = tokens[p + 1];
+        if (!nameTok || nameTok.t !== 'id') { failed = true; return; }
+        ops.push({ op: 'PUSH_STRING', text: nameTok.v });
+        ops.push({ op: 'GET_PROP' });
+        p += 2;
+      }
+      return;
+    }
     failed = true;
   }
   function parseUnary() {
@@ -151,6 +172,33 @@ function compileVmProgram(source) {
       ops.push({ op: 'PRINT' });
       continue;
     }
+    if (tokens[p + 1] && tokens[p + 1].t === '.') {
+      // v3.13.7: obj.prop[.prop...] = expr compiles to a base load
+      // (LOAD_VAR/GET_GLOBAL) + GET_PROP chain, then PUSH_STRING(lastName),
+      // then the value expression, then SET_PROP.
+      if (vars.has(tok.v)) ops.push({ op: 'LOAD_VAR', idx: vars.get(tok.v) });
+      else ops.push({ op: 'GET_GLOBAL', idx: globalIndex(tok.v) });
+      p++;
+      let lastName = null;
+      while (!failed && peek() && peek().t === '.') {
+        const nameTok = tokens[p + 1];
+        if (!nameTok || nameTok.t !== 'id') { failed = true; break; }
+        if (lastName !== null) {
+          ops.push({ op: 'PUSH_STRING', text: lastName });
+          ops.push({ op: 'GET_PROP' });
+        }
+        lastName = nameTok.v;
+        p += 2;
+      }
+      if (failed || lastName === null) break;
+      ops.push({ op: 'PUSH_STRING', text: lastName });
+      expect('=');
+      if (failed) break;
+      parseConcat();
+      if (failed) break;
+      ops.push({ op: 'SET_PROP' });
+      continue;
+    }
     p++;
     expect('=');
     if (failed) break;
@@ -158,9 +206,9 @@ function compileVmProgram(source) {
     if (failed) break;
     store(tok.v);
   }
-  if (failed || ops.length === 0 || vars.size > 200) return null;
+  if (failed || ops.length === 0 || vars.size > 200 || globals.size > 100) return null;
   ops.push({ op: 'HALT' });
-  return { ops, varCount: vars.size };
+  return { ops, varCount: vars.size, globals: Array.from(globals.keys()) };
 }
 
 function buildProfile(rand) {
@@ -193,7 +241,7 @@ function serializeProgram(program, profile) {
       if (data.length === 0 || data.length > 255) throw new Error('VM constant out of range');
       enc([data.length]);
       enc(data);
-    } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR') enc([instr.idx]);
+    } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL') enc([instr.idx]);
   }
   if (bytes.length === 0) throw new Error('empty VM program');
   return Buffer.from(bytes);
@@ -216,11 +264,11 @@ function freshNames(count) {
   return out;
 }
 
-function emitVmSource(bytecode, profile, varCount, traceResistant) {
-  const names = freshNames(traceResistant ? 25 : 13);
+function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames) {
+  const names = freshNames(traceResistant ? 27 : 15);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
-  const nk = names[10], nx = names[11], ny = names[12];
+  const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
   const literal = '"' + Array.from(bytecode, b => '\\' + String(b).padStart(3, '0')).join('') + '"';
   const dispatch = OPS.slice();
   for (let i = dispatch.length - 1; i > 0; i--) {
@@ -236,7 +284,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
   // default path emits exactly the previous code (rule 3).
   if (traceResistant) {
     const nv = nb, nr = nrb;
-    const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24];
+    const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24], fe = names[25], fz = names[26];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -245,6 +293,9 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
       LOAD_VAR: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fv) + '[' + V(fx) + ']',
       STORE_VAR: V(fx) + '=' + nr + '() ' + V(fv) + '[' + V(fx) + ']=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1',
       PRINT: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 print(' + V(fx) + ')',
+      GET_GLOBAL: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fe) + '[' + V(fx) + ']',
+      GET_PROP: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fy) + '[' + V(fx) + ']',
+      SET_PROP: V(fz) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fx) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-2] ' + V(fs) + '=' + V(fs) + '-3 ' + V(fy) + '[' + V(fx) + ']=' + V(fz),
       HALT: 'break',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
@@ -261,7 +312,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
       chain += ' elseif ' + V(fo) + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
     }
     chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-    return 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + '} local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    return 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
     PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
@@ -269,6 +320,9 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
     LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + nx + ']',
     STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + nx + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
+    GET_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ne + '[' + nx + ']',
+    GET_PROP: 'local ' + nx + '=' + nst + '[' + nsp + '] local ' + ny + '=' + nst + '[' + nsp + '-1] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + ny + '[' + nx + ']',
+    SET_PROP: 'local ' + nz + '=' + nst + '[' + nsp + '] local ' + nx + '=' + nst + '[' + nsp + '-1] local ' + ny + '=' + nst + '[' + nsp + '-2] ' + nsp + '=' + nsp + '-3 ' + ny + '[' + nx + ']=' + nz,
     HALT: 'break',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
@@ -285,7 +339,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant) {
     chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
   }
   chain += ' else error("E91: invalid VM instruction",0) end end return nil';
-  return 'local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  return 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
