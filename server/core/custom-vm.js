@@ -212,8 +212,8 @@ function freshNames(count) {
   return out;
 }
 
-function emitVmSource(bytecode, profile, varCount) {
-  const names = freshNames(13);
+function emitVmSource(bytecode, profile, varCount, traceResistant) {
+  const names = freshNames(traceResistant ? 25 : 13);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12];
@@ -224,6 +224,40 @@ function emitVmSource(bytecode, profile, varCount) {
     const t = dispatch[i];
     dispatch[i] = dispatch[j];
     dispatch[j] = t;
+  }
+  // v3.13.3: with traceResistant the entire interpreter state (bytecode,
+  // mask, program counter, stack pointer, stack, register file and every
+  // per-op temporary) lives in one state table instead of locals, so a
+  // debug.getlocal trace logger sees nothing while the VM runs. The
+  // default path emits exactly the previous code (rule 3).
+  if (traceResistant) {
+    const nv = nb, nr = nrb;
+    const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24];
+    const V = (f) => nv + '.' + f;
+    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),' + V(fm) + ')) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
+    const bodies = {
+      PUSH_NUMBER: pushBody('tonumber(' + V(ft) + ')'),
+      PUSH_STRING: pushBody(V(ft)),
+      LOAD_VAR: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fv) + '[' + V(fx) + ']',
+      STORE_VAR: V(fx) + '=' + nr + '() ' + V(fv) + '[' + V(fx) + ']=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1',
+      PRINT: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 print(' + V(fx) + ')',
+      HALT: 'break',
+    };
+    const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
+    for (const op of Object.keys(symbols)) {
+      bodies[op] = V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fst) + '[' + V(fs) + ']' + symbols[op] + V(fy);
+    }
+    let chain = '';
+    let first = true;
+    for (const op of dispatch) {
+      chain += (first ? 'if ' : ' elseif ') + V(fo) + '==' + profile.opcode[op] + ' then ' + bodies[op];
+      first = false;
+    }
+    for (const decoy of profile.decoys) {
+      chain += ' elseif ' + V(fo) + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
+    }
+    chain += ' else error("E91: invalid VM instruction",0) end end return nil';
+    return 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.mask + '} local function ' + nr + '() ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),' + V(fm) + ') ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
     PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),' + nm + ')) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
