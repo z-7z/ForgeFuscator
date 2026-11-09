@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { obfuscate } = require('./index');
-const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-logger', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--protection', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
+const FLAGS = new Set(['--roblox', '--compact', '--compress', '--control-flow', '--anti-hook', '--anti-logger', '--trace-resistant', '--anti-dumper', '--anti-constant', '--decoys', '--bogus-flow', '--string-split', '--control-flow-partial', '--preset', '--protection', '--seed', '--watch', '--random-vm', '--double-encrypt', '--visible-vm', '--no-anti-tamper', '--no-state-chain', '--no-lazy-regions']);
 try {
   const args = process.argv.slice(2);
   let presetName = null;
@@ -35,7 +35,7 @@ try {
  + '  Protection: --protection fast|balanced|max|roblox (recommended)'
     + '  Size: --compact --compress --decoys'
     + '  Host: --roblox'
-    + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-logger --anti-dumper --anti-constant --bogus-flow --string-split --random-vm --double-encrypt'
+    + '  Hardening: --control-flow --control-flow-partial --anti-hook --anti-logger --trace-resistant --anti-dumper --anti-constant --bogus-flow --string-split --random-vm --double-encrypt'
     + '  VM: --visible-vm'
     + '  Disable: --no-anti-tamper --no-state-chain --no-lazy-regions'
     + '  Repro: --seed <value> --watch');
@@ -47,6 +47,7 @@ try {
   if (flags.includes('--control-flow')) options.controlFlow = true;
   if (flags.includes('--anti-hook')) options.antiHook = true;
   if (flags.includes('--anti-logger')) options.antiLogger = true;
+  if (flags.includes('--trace-resistant')) options.traceResistant = true;
   if (flags.includes('--anti-dumper')) options.antiDumper = true;
   if (flags.includes('--anti-constant')) options.antiConstant = true;
   if (flags.includes('--decoys')) options.decoys = true;

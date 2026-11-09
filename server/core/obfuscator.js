@@ -205,6 +205,7 @@ function obfuscate(source, options) {
   const chunks = [];
   const chunkTarget = (config.compact ? 3 + (buildRng.randomBytes(1)[0] % 3) : 5 + (buildRng.randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0);
   const timerThreshold = config.antiDumper ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0;
+  const TR = config.traceResistant;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
   const watermark = randomBytes(12).toString('hex');
@@ -277,19 +278,32 @@ function obfuscate(source, options) {
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
-    const decryptCall = config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
-if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`;
+    const keyRef = (TR && isDerivedPayload) ? 's.k' : 'reconstructedKey';
+    const decryptCall = TR ? (config.antiTamper ? `s.ok,s.pt=pcall(function() return ${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a) end)
+if not s.ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `s.pt=${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a)`) : (config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
+if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`);
     const rendered = `function()
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
-local ${names.ciphertext}=${values[0]}
+${TR ? `local s={}
+s.ct=${values[0]} s.n=${values[1]} s.t=${values[2]} s.a=${values[3]}${isDerivedPayload ? `
+s.k=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` : `
+${pieces.assemble}`}` : `local ${names.ciphertext}=${values[0]}
 local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
-${pieces.assemble}
-${config.bogusFlow ? `if string.len(${names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${pieces.assemble}`}
+${config.bogusFlow ? `if string.len(${TR ? 's.a' : names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${decryptCall}
-${config.bogusFlow ? `if string.len(${names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
-${innerInfo !== null ? `local innerTag=string.sub(${names.plaintext},1,16)
+${config.bogusFlow ? `if string.len(${TR ? 's.pt' : names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${innerInfo !== null ? (TR ? `s.it=string.sub(s.pt,1,16)
+s.inn=string.sub(s.pt,17,28)
+s.ic=string.sub(s.pt,29)
+s.ik=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
+s.io,s.ip=pcall(function() return ${decodeExpression}(s.ic,s.ik,s.inn,s.it,"LUAU-DOUBLE-V2") end)
+if not s.io then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+s.pt=s.ip
+s.ik=nil s.it=nil s.inn=nil s.ic=nil s.ip=nil
+` : `local innerTag=string.sub(${names.plaintext},1,16)
 local innerNonce=string.sub(${names.plaintext},17,28)
 local innerCt=string.sub(${names.plaintext},29)
 local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
@@ -297,17 +311,19 @@ local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,inn
 if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${names.plaintext}=innerPlain
 innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
-` : ''}${config.compress ? `${names.plaintext}=${runtimeNames.inflate}(${names.plaintext})` : ''}
-reconstructedKey=nil
-${config.antiTamper ? `if #${names.plaintext}~=${header.length + bytes.length} or string.sub(${names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-${names.plaintext}=string.sub(${names.plaintext},${header.length + 1})` : ''}
-local result=${names.plaintext}
+`) : ''}${config.compress ? `${TR ? 's.pt' : names.plaintext}=${runtimeNames.inflate}(${TR ? 's.pt' : names.plaintext})` : ''}
+${TR ? 's.k=nil' : 'reconstructedKey=nil'}
+${config.antiTamper ? `if #${TR ? 's.pt' : names.plaintext}~=${header.length + bytes.length} or string.sub(${TR ? 's.pt' : names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${TR ? 's.pt' : names.plaintext}=string.sub(${TR ? 's.pt' : names.plaintext},${header.length + 1})` : ''}
+${TR ? `local result=s.pt
+s=nil
+return result` : `local result=${names.plaintext}
 ${names.plaintext}=nil
 ${names.ciphertext}=nil
 ${names.nonce}=nil
 ${names.tag}=nil
 ${names.aad}=nil
-return result
+return result`}
 end`;
     let slot;
     do slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
@@ -409,34 +425,35 @@ ${config.compress ? `local ${runtimeNames.inflate}=(function() ${emitInflateSour
   local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
-local chunkReads=0
+${config.traceResistant ? 'local box={cr=0}' : 'local chunkReads=0'}
 local chunkBudget=${runtimeOrder.length + terminalCount}
 local expectedOrder={${runtimeOrder.join(',')}}
 local expectedState={${stateTrace.join(',')}}
-local state=${stateSeed}
+${config.traceResistant ? `box.st=${stateSeed}` : `local state=${stateSeed}`}
 local terminalA=${terminalIDs[0]}
 local terminalB=${terminalIDs[1] ?? 'nil'}
 local ${runtimeNames.chunks}={${chunkTable}}
 ${antiLoggerGuard}
 local function ${runtimeNames.take}(index)
 ${checkpoint}
-local nextRead=chunkReads+1
+${config.traceResistant ? 'box.nr=box.cr+1' : 'local nextRead=chunkReads+1'}
 ${config.antiDumper ? `if os.clock()-${runtimeNames.timer}>${timerThreshold} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E46', 'Runtime exceeded expected time budget')}",0) end` : ''}
-if nextRead<=#expectedOrder then
-if index~=expectedOrder[nextRead] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0) end
-${config.runtimeStateChain ? `state=((bit32.bxor(state,index)*1664525)+1013904223)%4294967296
-if state~=expectedState[nextRead] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
-elseif nextRead>chunkBudget or (index~=terminalA and index~=terminalB) then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
-elseif state~=${terminalState} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
-chunkReads=nextRead
-local read=${runtimeNames.chunks}[index]
-if type(read)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
+if ${config.traceResistant ? 'box.nr' : 'nextRead'}<=#expectedOrder then
+if index~=expectedOrder[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0) end
+${config.runtimeStateChain ? `${config.traceResistant ? 'box.st' : 'state'}=((bit32.bxor(${config.traceResistant ? 'box.st' : 'state'},index)*1664525)+1013904223)%4294967296
+if ${config.traceResistant ? 'box.st' : 'state'}~=expectedState[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
+elseif ${config.traceResistant ? 'box.nr' : 'nextRead'}>chunkBudget or (index~=terminalA and index~=terminalB) then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
+elseif ${config.traceResistant ? 'box.st' : 'state'}~=${terminalState} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
+${config.traceResistant ? `box.cr=box.nr
+box.rd=${runtimeNames.chunks}[index]` : `chunkReads=nextRead
+local read=${runtimeNames.chunks}[index]`}
+if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
 ${runtimeNames.chunks}[index]=nil
-local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end
+${config.traceResistant ? `box.ok,box.bt=pcall(box.rd) if not box.ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(box.bt,0) end` : `local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end`}
 ${checkpoint}
-if type(bytes)~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-${config.bogusFlow ? `if string.len(bytes)*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
-return bytes
+if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
+${config.bogusFlow ? `if string.len(${config.traceResistant ? 'box.bt' : 'bytes'})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+return ${config.traceResistant ? 'box.bt' : 'bytes'}
 end
 local engine,settings
 local function interpret(bytes,env)
