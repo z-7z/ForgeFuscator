@@ -352,7 +352,32 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const terminalCount = terminalIDs.length ? 1 : 0;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error("' + runtimeError('E63', 'Environment logger detected') + '",0) end end' : '';
-  const checkpoint = [config.antiHook ? 'verifyRuntime()' : '', config.antiEnvProbe ? 'verifyEnv()' : ''].filter(Boolean).join(' ');
+    // v3.13 antiLogger: detect sandbox loggers that wrap environment functions.
+  // Hooked calls lose Luau's builtin identity and pay per-call overhead; a
+  // relative timing probe (vs an arithmetic baseline, never an absolute
+  // number) and captured-reference drift cover the remaining hook styles.
+  // On detection the run prints decoy tokens, wipes every chunk and fails
+  // silently, so the dumper's log is polluted and nothing survives.
+  const antiLoggerDecoys = config.antiLogger ? [Buffer.from(buildRng.randomBytes(10)).toString('hex'), Buffer.from(buildRng.randomBytes(10)).toString('hex')] : null;
+  const antiLoggerGuard = config.antiLogger ? `local loggerProbes={string.char,string.rep,string.sub,tostring,os.clock}
+local loggerHit=false
+local function verifyLogger()
+if loggerHit then return end
+if string.char~=loggerProbes[1] or string.rep~=loggerProbes[2] or string.sub~=loggerProbes[3] or tostring~=loggerProbes[4] or os.clock~=loggerProbes[5] then loggerHit=true end
+local lb0=os.clock() local lw0=0 for li=1,20000 do lw0=lw0+1 end local lb1=os.clock()
+local lw1=0 local lb2=os.clock() for li=1,20000 do lw1=lw1+#string.char(65) end local lb3=os.clock()
+if (lb3-lb2)>(lb1-lb0)*100+0.05 then loggerHit=true end
+local lid1=tostring(loggerProbes[1]) local lid2=tostring(loggerProbes[2])
+if string.find(lid1,"builtin",1,true)==nil and string.find(lid1,"0x",1,true)==nil then loggerHit=true end
+if string.find(lid2,"builtin",1,true)==nil and string.find(lid2,"0x",1,true)==nil then loggerHit=true end
+if loggerHit then
+for li=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[li]=nil end
+print("[session] token:${antiLoggerDecoys[0]}")
+print("[session] token:${antiLoggerDecoys[1]}")
+error(string.rep(string.char(237),64),0)
+end
+end` : '';
+  const checkpoint = [config.antiHook ? 'verifyRuntime()' : '', config.antiEnvProbe ? 'verifyEnv()' : '', config.antiLogger ? 'verifyLogger()' : ''].filter(Boolean).join(' ');
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
 if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
@@ -392,6 +417,7 @@ local state=${stateSeed}
 local terminalA=${terminalIDs[0]}
 local terminalB=${terminalIDs[1] ?? 'nil'}
 local ${runtimeNames.chunks}={${chunkTable}}
+${antiLoggerGuard}
 local function ${runtimeNames.take}(index)
 ${checkpoint}
 local nextRead=chunkReads+1
