@@ -17,6 +17,7 @@ const OPTS=[
 ["randomVM","Random VM","Recompiles supported scripts into a per-build randomized bytecode VM: shuffled opcodes, masked instruction encoding, random register file and dispatch order.",0],
 ["doubleEncryption","Double Encryption","Independent second ChaCha20-Poly1305 layer on payload chunks with its own HKDF-derived key.",0],
 ["antiEnvProbe","Anti Environment Probe","Detects sandbox/probe environments (hooks on loadstring, injected globals) and fails closed. Best-effort.",0],
+["antiLogger","Anti Logger","Detects sandbox loggers that wrap environment functions (lost builtin identity, per-call timing overhead, post-boot hook drift); on detection it wipes all chunks and fails silently with decoy tokens. Best-effort.",0],
 ["controlFlowPartial","Control Flow Partial","Flatten Roblox-style or larger sources too; falls back safely if the flattener rejects the source.",0],
 ["controlFlow","Control Flow","Source flattening for eligible scripts.",0],
 ["antiHook","Anti Hook","Best-effort checks for replaced runtime functions.",0],
@@ -102,7 +103,7 @@ function apiOptions(){
     for(const k of Object.keys(o)) explicit[k]=o[k]!==undefined?!!o[k]:false;
     return explicit;
   }
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,antiLogger:!!o.antiLogger};
 }
 function renderStats(ms){
   let el=document.getElementById("outStats");
@@ -164,7 +165,7 @@ $("#searchResults").onclick=e=>{const li=e.target.closest("li[data-id]");if(li)o
 $("#obfOptions").innerHTML=OPTS.map(([k,l,t,w])=>{const checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions");return `<label class="row" title="${t}"><span>${l}${w?"<em>May need a native adapter</em>":""}</span><input type="checkbox" class="sw" data-opt="${k}"${checked?" checked":""}></label>`}).join("");
 $("#obfOptions").onchange=e=>{S.opts[e.target.dataset.opt]=e.target.checked;persist()};
 
-const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiConstant:true,controlFlow:true},max:{controlFlow:true,antiHook:true,antiDumper:true,antiConstant:true,sensitiveProfiles:true,decoys:true,bogusFlow:true,stringSplit:true,controlFlowPartial:true,compact:true,compress:true},roblox:{robloxMode:true,antiDumper:true,antiConstant:true,decoys:true,compact:true,compress:true}};
+const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiConstant:true,controlFlow:true},max:{controlFlow:true,antiHook:true,antiDumper:true,antiConstant:true,sensitiveProfiles:true,decoys:true,bogusFlow:true,stringSplit:true,controlFlowPartial:true,compact:true,compress:true,antiLogger:true},roblox:{robloxMode:true,antiDumper:true,antiConstant:true,decoys:true,compact:true,compress:true}};
 function refreshOptBoxes(){$$("#obfOptions .sw").forEach(el=>{const k=el.dataset.opt;el.checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions")})}
 const presetRow=document.createElement("div");
 presetRow.style.cssText="padding:10px 0 0";
