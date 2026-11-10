@@ -806,7 +806,7 @@ function freshNames(count) {
 // returns through the RETURN opcode instead of falling off the end.
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
-  const names = freshNames((traceResistant ? 37 : 25) + defs.length);
+  const names = freshNames((traceResistant ? 38 : 25) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
@@ -891,6 +891,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24], fe = names[25], fz = names[26];
     const fa = names[27], nfc = names[28], nfr = names[29], nfo = names[30];
     const frv = names[31], ffn = names[32], fap = names[33], fak = names[34];
+    // v3.13.21: Luau for-loop counters must be plain local names — a dotted
+    // `for nv.x=1,n do` is a syntax error ("Expected 'in'"). The jump-mask
+    // resync below therefore uses a dedicated bare scratch local.
+    const fsc = names[37];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -919,8 +923,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       PUSH_TRUE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=true',
       PUSH_FALSE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=false',
       PUSH_NIL: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=nil',
-      JMP: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + V(fn) + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end',
-      JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + V(fn) + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end end',
+      JMP: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end',
+      JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end end',
       MAKE_FUNCTION: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(ffn) + '[' + V(fx) + '+1]',
       RETURN: V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 break',
       MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
