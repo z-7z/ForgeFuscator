@@ -399,9 +399,13 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // sealed (it must be sealed last, after every value it verifies is final).
   const integritySlot = useIntegrityHmac ? (() => { const slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % chunkTarget); usedChunkSlots.add(slot); chunks[slot - 1] = 'reserved'; return slot; })() : null;
   const verifierID = needsEngine ? seal(compile(emitCircuitSource(keyCircuit)), 'verifier') : null;
-  const verifierIDB = (needsEngine && tripleKeySplit) ? seal(compile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
+  // v3.13.17.2: the engine chunk is consumed inside the first interpret call,
+  // between the first and the second verifier share, so it is sealed in that
+  // same position — seal order, envelope read order and the shared symbol
+  // chain stay in sync on hideVM+triple builds (E44 fix).
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
+  const verifierIDB = (needsEngine && tripleKeySplit) ? seal(compile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
   const payloadPolicy = regionPolicy(bytecode.length, { enabled: config.lazyRegions, hybrid: Boolean(hybrid) });
   const lazyPayload = payloadPolicy.enabled;
   const payloadParts = payloadPolicy.count;
@@ -414,7 +418,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const payloadID = payloadIDs[0];
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
-  const runtimeOrder = [verifierID, verifierIDB, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : []), ...(useIntegrityHmac ? [integritySlot] : [])].filter(id => id !== null);
+  const runtimeOrder = [verifierID, engineID, verifierIDB, ...regionIDs, ...(lazyPayload ? payloadIDs : []), ...(useIntegrityHmac ? [integritySlot] : [])].filter(id => id !== null);
   const terminalIDs = hybrid ? [payloadID, sourceID] : (lazyPayload ? [] : [payloadID]);
   const stateSeed = buildRng.randomBytes(4).readUInt32LE(0);
   const stateTrace = [];
