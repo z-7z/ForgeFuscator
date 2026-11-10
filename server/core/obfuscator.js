@@ -226,7 +226,11 @@ function obfuscate(source, options) {
   // Compact builds share one symbol decoder across every sealed envelope.
   // Encode order (seal order) matches runtime decode order exactly, so the
   // shared chain state stays in sync. AEAD keys and tags are unaffected.
-  const sharedSymbols = config.compact ? createSymbols() : null;
+  // v3.13.17 (integrityHmac): the sealed integrity chunk is consumed as the
+  // last in-order read but sealed after every other chunk, so the shared
+  // symbol chain is disabled whenever the option is on.
+  const useIntegrityHmac = config.integrityHmac && (!hybrid || hybrid.regions.length > 0);
+  const sharedSymbols = (config.compact && !useIntegrityHmac) ? createSymbols() : null;
   const internalDecoderReady = !hybrid || hybrid.regions.length > 0;
   // Per-build randomized key circuit: every output derives its payload key
   // through a unique randomly generated op sequence, so reversing one build
@@ -261,10 +265,10 @@ function obfuscate(source, options) {
     decoyC: layout[6],
     reserved: layout[7],
   };
-  function seal(bytes, role) {
+  function seal(bytes, role, forcedSlot) {
     const symbols = sharedSymbols || createSymbols();
     const ordinal = usedChunkSlots.size;
-    const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source';
+    const isPayload = role === 'entry-bytecode' || role === 'region' || role === 'entry-source' || role === 'integrity';
     const isDerivedPayload = isPayload && internalDecoderReady;
     // Optional second AEAD layer (doubleEncryption): payload bytes are first
     // sealed with an independently HKDF-derived key, then the whole inner
@@ -371,7 +375,8 @@ ${names.aad}=nil
 return result`}
 end`;
     let slot;
-    do slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
+    if (forcedSlot) slot = forcedSlot;
+    else do slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % Math.max(chunkTarget, chunks.length + 1)); while (usedChunkSlots.has(slot));
     usedChunkSlots.add(slot);
     chunks[slot - 1] = rendered;
     return slot;
@@ -388,6 +393,11 @@ return s
 end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemble}]=api.keyAssemble,[${slots.decoyA}]=function()return nil end,[${slots.decoyB}]=function()return nil end,[${slots.decoyC}]=function()return nil end,[${slots.reserved}]=api.kdf}`;
   const needsEngine = internalDecoderReady;
   const engineSource = needsEngine ? transform(config.renameVM ? obscureFields(adapter) : adapter) : ''; 
+  // v3.13.17 (integrityHmac): reserve the sealed integrity chunk's slot up
+  // front so the envelope order, the state chain and the chunk's own embedded
+  // expectations can include its slot number before the chunk itself is
+  // sealed (it must be sealed last, after every value it verifies is final).
+  const integritySlot = useIntegrityHmac ? (() => { const slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % chunkTarget); usedChunkSlots.add(slot); chunks[slot - 1] = 'reserved'; return slot; })() : null;
   const verifierID = needsEngine ? seal(compile(emitCircuitSource(keyCircuit)), 'verifier') : null;
   const verifierIDB = (needsEngine && tripleKeySplit) ? seal(compile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
@@ -404,7 +414,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   const payloadID = payloadIDs[0];
   const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
-  const runtimeOrder = [verifierID, verifierIDB, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : [])].filter(id => id !== null);
+  const runtimeOrder = [verifierID, verifierIDB, engineID, ...regionIDs, ...(lazyPayload ? payloadIDs : []), ...(useIntegrityHmac ? [integritySlot] : [])].filter(id => id !== null);
   const terminalIDs = hybrid ? [payloadID, sourceID] : (lazyPayload ? [] : [payloadID]);
   const stateSeed = buildRng.randomBytes(4).readUInt32LE(0);
   const stateTrace = [];
@@ -412,6 +422,15 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   for (const id of runtimeOrder) { stateCursor = stateStep(stateCursor, id); stateTrace.push(stateCursor); }
   const terminalState = stateCursor;
   const terminalCount = terminalIDs.length ? 1 : 0;
+  // v3.13.17 (integrityHmac): a derived-key sealed chunk that verifies the
+  // visible bootstrap's own constants at runtime - state seed, terminal
+  // state, the full envelope read order and the chunk budget. The expected
+  // values exist only inside this AEAD envelope: they cannot be forged from
+  // the visible artifact, so a patched bootstrap (reordered envelopes,
+  // edited state or budget) aborts with E70 before the payload runs.
+  // Sealed last with its pre-reserved slot; consumed as the final in-order
+  // read, right before the terminal envelope takes. Rule 1 untouched.
+  const integrityID = useIntegrityHmac ? seal(compile(`return function(sd,ts,od,cn,bd) if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error("${runtimeError('E70', 'Integrity manifest mismatch')}",0) end end`), 'integrity', integritySlot) : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error("' + runtimeError('E63', 'Environment logger detected') + '",0) end end' : '';
     // v3.13 antiLogger: detect sandbox loggers that wrap environment functions.
@@ -533,7 +552,10 @@ if type(fn)~="function" then error("${runtimeError('E47', 'Invalid sensitive reg
 return fn(...)
 end
 ${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(${runtimeNames.take}(${id}),nativeEnvironment)`).join('\n')}
-local entry,message
+${integrityID ? `local integrityCheck=interpret(${runtimeNames.take}(${integrityID}),environment)
+integrityCheck(${stateSeed},${terminalState},table.concat(expectedOrder,\",\"),#expectedOrder,chunkBudget)
+integrityCheck=nil
+` : ''}local entry,message
 ${checkpoint}
 if type(nativeLoader)=="function" then
 ${runtimeNames.chunks}[${sourceID}]=nil
@@ -549,7 +571,14 @@ if type(entry)~="function" then error(message or "${runtimeError('E58', 'Native 
 ${memoryWipe}
 ${checkpoint}
 ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
-  } else body += `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)
+  } else body += `${integrityID ? (lazyPayload ? `local entryPayload=table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})
+local integrityCheck=interpret(${runtimeNames.take}(${integrityID}),environment)
+integrityCheck(${stateSeed},${terminalState},table.concat(expectedOrder,\",\"),#expectedOrder,chunkBudget)
+integrityCheck=nil
+local entry=interpret(entryPayload,environment)` : `local integrityCheck=interpret(${runtimeNames.take}(${integrityID}),environment)
+integrityCheck(${stateSeed},${terminalState},table.concat(expectedOrder,\",\"),#expectedOrder,chunkBudget)
+integrityCheck=nil
+local entry=interpret(${runtimeNames.take}(${payloadID}),environment)`) : `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)`}
 ${memoryWipe}
 ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
   // Keep generated symbol calls independent from ordinary bootstrap strings.
