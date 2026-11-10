@@ -530,6 +530,7 @@ function compileVmProgram(source) {
     S.p++;
     for (;;) {
       const t = peek();
+      if (!t) { S.failed = true; return; }
       if (t.t === '.') {
         const nameTok = tokens[S.p + 1];
         if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
@@ -791,15 +792,22 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (let i = 0; i + 1 < bounds.length; i++) realPieces.push(bytecode.subarray(bounds[i], bounds[i + 1]));
   const decoyPieces = [];
   for (let i = 0, n = 1 + rng.randomInt(0, 3); i < n; i++) decoyPieces.push(rng.randomBytes(16 + rng.randomInt(0, 112)));
-  const entries = realPieces.map((p) => ({ p, real: true })).concat(decoyPieces.map((p) => ({ p, real: false })));
+  // v3.13.21: the concat order must follow the ORIGINAL piece order, not the
+  // shuffled table order. Each real piece is tagged with its index and its
+  // slot is read back per index after the shuffle. The previous code listed
+  // slots in shuffled iteration order, which probabilistically reordered
+  // the bytecode (E91: invalid VM instruction on randomVM builds — hidden
+  // until the CI pipefail fix made test failures visible).
+  const entries = realPieces.map((p, idx) => ({ p, real: true, idx })).concat(decoyPieces.map((p) => ({ p, real: false })));
   for (let i = entries.length - 1; i > 0; i--) {
     const j = rng.randomInt(0, i + 1);
     const t = entries[i];
     entries[i] = entries[j];
     entries[j] = t;
   }
-  const realSlots = [];
-  entries.forEach((e, i) => { if (e.real) realSlots.push(i + 1); });
+  const slotOfPiece = new Map();
+  entries.forEach((e, i) => { if (e.real) slotOfPiece.set(e.idx, i + 1); });
+  const realSlots = realPieces.map((_, idx) => slotOfPiece.get(idx));
   const npz = names[(traceResistant ? 35 : 23) + defs.length];
   const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + escLit(e.p)).join(',') + '} ';
   const literal = 'table.concat({' + realSlots.map((slot) => npz + '[' + slot + ']').join(',') + '})';

@@ -44,7 +44,7 @@ jobs:
               echo "" >> "$GITHUB_STEP_SUMMARY"
               echo "### $f" >> "$GITHUB_STEP_SUMMARY"
               echo '```' >> "$GITHUB_STEP_SUMMARY"
-              grep -A 40 'failing tests:' "$f" >> "$GITHUB_STEP_SUMMARY" || echo '(this suite run passed)' >> "$GITHUB_STEP_SUMMARY"
+              grep -A 120 'failing tests:' "$f" >> "$GITHUB_STEP_SUMMARY" || echo '(this suite run passed)' >> "$GITHUB_STEP_SUMMARY"
               echo '```' >> "$GITHUB_STEP_SUMMARY"
             fi
           done
@@ -62,7 +62,7 @@ jobs:
               echo ""
               echo "### $f"
               echo '```'
-              grep -A 40 'failing tests:' "$f" || echo '(هذا التشغيل نجح)'
+              grep -A 120 'failing tests:' "$f" || echo '(هذا التشغيل نجح)'
               echo '```'
             done
           } > comment.md

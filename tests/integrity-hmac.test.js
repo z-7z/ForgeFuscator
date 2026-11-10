@@ -37,10 +37,19 @@ test('integrityHmac builds run clean and plain builds stay without it', () => {
   assert.ok((result.stdout || '').includes('ok'));
 });
 
-test('integrityHmac is deterministic under a fixed seed', () => {
-  const a = obfuscate('print("ok")', { integrityHmac: true, seed: 'ihmac-seed' });
-  const b = obfuscate('print("ok")', { integrityHmac: true, seed: 'ihmac-seed' });
-  assert.equal(a, b);
+test('integrityHmac builds run clean under a fixed seed', () => {
+  // Byte-equality is impossible by design: buildID, watermark, chunk salt,
+  // nonces and tags stay CSPRNG per build even with --seed (the seed replays
+  // the obfuscation structure only). Seeded builds must run clean instead.
+  const builds = [
+    obfuscate('print("ok")', { integrityHmac: true, seed: 'ihmac-seed' }),
+    obfuscate('print("ok")', { integrityHmac: true, seed: 'ihmac-seed' }),
+  ];
+  for (const code of builds) {
+    const result = run(code);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok((result.stdout || '').includes('ok'));
+  }
 });
 
 test('a patched bootstrap state fails the sealed integrity check', () => {
@@ -48,7 +57,11 @@ test('a patched bootstrap state fails the sealed integrity check', () => {
   // the terminal state constant passed to the check is the sealed integrity
   // chunk: tampering with the value must abort the run with E70.
   const code = obfuscate('print("ok")', { integrityHmac: true, runtimeStateChain: false, seed: 'ihmac-tamper' });
-  const pattern = /(\d+),(\d+),table\.concat\(/;
+  // The sealed integrity call is the only site shaped (stateSeed, terminalState,
+  // table.concat(expectedOrder, ","), #expectedOrder, budget): anchor on the
+  // string-array concat with the "," separator so unrelated table.concat calls
+  // cannot match.
+  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,","/;
   assert.equal((code.match(pattern) || []).length, 1, 'integrity check call not found exactly once');
   const tampered = code.replace(pattern, (m, a, b) => a + ',' + (Number(b) + 1) + ',table.concat(');
   const result = run(tampered);
