@@ -101,8 +101,13 @@ function download(name,text){const a=document.createElement("a");a.href=URL.crea
 function apiOptions(){
   const o=S.opts||{};
   if(S.protection){
+    // v3.13.17.1: the checkbox panel stores UI-aliased keys (vmFieldRenaming,
+    // encryptedVm, hybridMode). Sending them raw made the server reject every
+    // request with "Request failed" once any checkbox was toggled while a
+    // protection level was selected. Map them to the real option names.
+    const alias={vmFieldRenaming:"renameVM",encryptedVm:"hideVM",hybridMode:"hybrid"};
     const explicit={protection:S.protection};
-    for(const k of Object.keys(o)) explicit[k]=o[k]!==undefined?!!o[k]:false;
+    for(const k of Object.keys(o)) explicit[alias[k]||k]=o[k]!==undefined?!!o[k]:false;
     return explicit;
   }
   return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,antiLogger:!!o.antiLogger,traceResistant:!!o.traceResistant,coroutineIsolate:!!o.coroutineIsolate};
