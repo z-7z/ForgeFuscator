@@ -9,7 +9,7 @@ const { compileVmProgram } = require('../server/core/custom-vm');
 const { tool } = require('../server/core/tools');
 
 function runLuau(code) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-bisect-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-shapes-'));
   try {
     const file = path.join(dir, 'artifact.luau');
     fs.writeFileSync(file, code);
@@ -17,10 +17,13 @@ function runLuau(code) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-// TEMPORARY diagnostic (remove before merge): bisect which VM shapes break
-// when a trace-resistant randomVM build is executed through the runtime
-// engine. One CI run yields the whole table via the failure comment.
-test('diag: TR+randomVM shape bisect', () => {
+// v3.13.22.3 (E97) regression: the trace-resistant randomVM pipeline had
+// no end-to-end runtime coverage before the generic-for PR — the reader
+// scratch-field clobber survived because nothing executed a TR build. Each
+// shape below runs the FULL pipeline (emit -> obfuscate -> runtime engine)
+// so any TR emission regression fails here with the exact case instead of
+// one opaque error deep in another test.
+test('traceResistant randomVM runtime shapes stay green', () => {
   const cases = [
     ['p0', 'print("ok")'],
     ['p1', 'local a = 2 print("ok", a * 21)'],
@@ -33,18 +36,11 @@ test('diag: TR+randomVM shape bisect', () => {
     ['p8', 'local function f(x) return x + 1 end print("ok", f(1))'],
     ['p9', 'local t = { q = 7 } print("ok", #t == 0)'],
   ];
-  const out = [];
-  for (const [id, src] of cases) {
-    let status = '?';
-    let msg = '';
-    try {
-      if (compileVmProgram(src) === null) { out.push(id + ':NOTVM'); continue; }
-      const code = obfuscate(src, { randomVM: true, traceResistant: true, seed: 'vm-tr-bisect' });
-      const r = runLuau(code);
-      status = r.status;
-      msg = ((r.stderr || '') + '|' + (r.stdout || '')).replace(/\s+/g, ' ').slice(0, 90);
-    } catch (e) { status = 'X'; msg = String(e.message).replace(/\s+/g, ' ').slice(0, 90); }
-    out.push(id + ':' + status + (status === 0 ? '' : '|' + msg));
+  for (const [id, source] of cases) {
+    assert.notEqual(compileVmProgram(source), null, id + ' must enter the VM');
+    const code = obfuscate(source, { randomVM: true, traceResistant: true, seed: 'vm-tr-bisect' });
+    const result = runLuau(code);
+    assert.equal(result.status, 0, id + ' failed: ' + ((result.stderr || '') + ' | ' + (result.stdout || '')).replace(/\s+/g, ' ').slice(0, 400));
+    assert.ok((result.stdout || '').includes('ok'), id + ' produced no output: ' + (result.stdout || ''));
   }
-  assert.ok(out.every((s) => /:0$/.test(s) || s.endsWith(':NOTVM')), 'BISECT ' + out.join(' ; '));
 });

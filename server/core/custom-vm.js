@@ -976,7 +976,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // v3.13.21: Luau for-loop counters must be plain local names — a dotted
     // `for nv.x=1,n do` is a syntax error ("Expected 'in'"). The jump-mask
     // resync below therefore uses a dedicated bare scratch local.
-    const fsc = names[37];
+    const fsc = names[37 + defs.length];
     // v3.13.22.2 (E95/E96): multi-return scratch (iterator tuples). The
     // tuple is captured through table.pack into ONE state-table field —
     // never a multi-target assignment from a multi-return call and never
@@ -987,9 +987,21 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // mis-evaluates call arguments that are double-indirection register
     // reads (fv[fvIdx](fv[sIdx], fv[cIdx])) inside the huge TR dispatch
     // chain — the iterator received nil and failed with "table expected,
-    // got nil". The FOR_IN body therefore materializes fn/state/control
-    // into plain state fields first and calls with simple field args.
-    const ftp = names[38];
+    // got nil". v3.13.22.3 (E97): the REAL root cause was never the call
+    // shape — the TR reader keeps its decode scratch in the nv.fx
+    // state field (it cannot afford a fifth local), so EVERY operand
+    // read clobbers nv.fx. FOR_IN held the state slot index in fx
+    // across six further nr() reads; fx ended up holding the exit
+    // label's high byte and fv[fx] was nil — next(nil, control) died
+    // with "invalid argument #1 (table expected, got nil)". The FOR_IN
+    // body therefore never touches fx: operands ride
+    // fa/ft/fy/nfc/nfr/nfo/fz/fo and the call materializes only the
+    // iterator function (CALL shape: field func + GETTABLE args in
+    // argument position, both proven by the TR runtime bisect).
+    // fsc/ftp indexes also shift with defs.length so they cannot
+    // collide with the mask-circuit variable (nmv) in builds that
+    // carry VM functions (latent TR + function + jump collision).
+    const ftp = names[38 + defs.length];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -1025,7 +1037,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
       LEN: V(fst) + '[' + V(fs) + ']=#' + V(fst) + '[' + V(fs) + ']',
                   CALL_TUPLE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(ftp) + '=table.pack(' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + '))) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '+3 ' + V(fst) + '[' + V(fs) + '-2]=' + V(ftp) + '[1] ' + V(fst) + '[' + V(fs) + '-1]=' + V(ftp) + '[2] ' + V(fst) + '[' + V(fs) + ']=' + V(ftp) + '[3]',
-                              FOR_IN: V(fa) + '=' + nr + '() ' + V(fx) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=' + V(fv) + '[' + V(fa) + '] ' + V(ft) + '=' + V(fv) + '[' + V(fx) + '] ' + V(fn) + '=' + V(fv) + '[' + V(fy) + '] ' + V(fk) + '=table.pack(' + V(ftp) + '(' + V(ft) + ',' + V(fn) + ')) if ' + V(fk) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + V(fy) + ']=' + V(fk) + '[1] ' + V(fv) + '[' + V(nfc) + ']=' + V(fk) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + V(nfr) + ']=' + V(fk) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + V(nfo) + ']=' + V(fk) + '[3] end end',
+                              FOR_IN: V(fa) + '=' + nr + '() ' + V(ft) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=' + V(fv) + '[' + V(fa) + '] ' + V(fk) + '=table.pack(' + V(ftp) + '(' + V(fv) + '[' + V(ft) + '],' + V(fv) + '[' + V(fy) + '])) if ' + V(fk) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + V(fy) + ']=' + V(fk) + '[1] ' + V(fv) + '[' + V(nfc) + ']=' + V(fk) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + V(nfr) + ']=' + V(fk) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + V(nfo) + ']=' + V(fk) + '[3] end end',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
