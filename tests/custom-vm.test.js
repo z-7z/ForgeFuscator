@@ -20,7 +20,10 @@ test('VM compiler rejects unsupported sources', () => {
   assert.notEqual(compileVmProgram('for k,v in pairs(t) do end'), null);
   // four loop variables are still outside the subset
   assert.equal(compileVmProgram('for a,b,c,d in pairs(t) do end'), null);
-  assert.equal(compileVmProgram('repeat print(1) until x'), null);
+  // v3.13.23 made repeat...until a supported subset member
+  assert.notEqual(compileVmProgram('repeat print(1) until x'), null);
+  // repeat without a terminating until is still outside the subset
+  assert.equal(compileVmProgram('repeat print(1)'), null);
   assert.equal(compileVmProgram('local x=1 local function f() return x end'), null);
   assert.equal(compileVmProgram('x'.repeat(32769)), null);
   assert.equal(compileVmProgram(''), null);
