@@ -303,3 +303,23 @@ test('VM scatter layout is seed-reproducible and runs correctly (v3.13.15)', () 
     assert.equal(result.stdout.trim(), '7');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+
+test('VM rolling-mask seed is computed by a per-build runtime circuit (v3.13.16)', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local x=2;print(x*3+1)');
+  const profile = buildProfile(rng);
+  assert.ok(profile.maskCircuit, 'profile must carry a mask circuit');
+  assert.ok(profile.maskCircuit.steps.length >= 6);
+  let v = profile.maskCircuit.start;
+  for (const s of profile.maskCircuit.steps) {
+    if (s.op === 'add') v = (v + s.c) >>> 0;
+    else if (s.op === 'xor') v = (v ^ s.c) >>> 0;
+    else v = ((v << s.r) | (v >>> (32 - s.r))) >>> 0;
+  }
+  assert.equal(v, profile.maskSeed, 'build-time circuit evaluation must match the stored seed');
+  for (const tr of [false, true]) {
+    const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, tr);
+    assert.ok(source.includes('bit32.bxor(') || source.includes('bit32.lshift('), 'runtime circuit must be present');
+  }
+});

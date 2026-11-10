@@ -530,7 +530,29 @@ function buildProfile(rand) {
   OPS.forEach((op, k) => { opcode[op] = pool[k]; });
   const decoyCount = 2 + gen.randomInt(0, 5);
   const decoys = pool.slice(OPS.length, OPS.length + decoyCount);
-  return { opcode, decoys, mask: 1 + gen.randomInt(0, 254), maskSeed: gen.randomBytes(4).readUInt32LE(0), pad: 2 + gen.randomInt(0, 9) };
+  // v3.13.16: the rolling-mask seed comes from a per-build ARX-style circuit
+  // (add/xor/rotate chain) instead of being embedded as a visible literal.
+  const start = gen.randomBytes(4).readUInt32LE(0);
+  const steps = [];
+  let value = start;
+  const stepCount = 6 + gen.randomInt(0, 7);
+  for (let i = 0; i < stepCount; i++) {
+    const kind = gen.randomInt(0, 3);
+    if (kind === 0) {
+      const c = gen.randomBytes(4).readUInt32LE(0);
+      value = (value + c) >>> 0;
+      steps.push({ op: 'add', c });
+    } else if (kind === 1) {
+      const c = gen.randomBytes(4).readUInt32LE(0);
+      value = (value ^ c) >>> 0;
+      steps.push({ op: 'xor', c });
+    } else {
+      const r = 1 + gen.randomInt(0, 30);
+      value = ((value << r) | (value >>> (32 - r))) >>> 0;
+      steps.push({ op: 'rot', r });
+    }
+  }
+  return { opcode, decoys, mask: 1 + gen.randomInt(0, 254), maskSeed: value, maskCircuit: { start, steps }, pad: 2 + gen.randomInt(0, 9) };
 }
 
 function instrSize(instr) {
@@ -595,7 +617,7 @@ function freshNames(count) {
 // returns through the RETURN opcode instead of falling off the end.
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
-  const names = freshNames((traceResistant ? 36 : 24) + defs.length);
+  const names = freshNames((traceResistant ? 37 : 25) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
@@ -627,6 +649,24 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   const npz = names[(traceResistant ? 35 : 23) + defs.length];
   const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + escLit(e.p)).join(',') + '} ';
   const literal = 'table.concat({' + realSlots.map((slot) => npz + '[' + slot + ']').join(',') + '})';
+  // v3.13.16 (mask circuit): the rolling-mask seed is no longer a visible
+  // literal. It is derived at runtime by a per-build ARX-style circuit
+  // (add/xor/rotate chain over random constants, 6-12 steps). The same
+  // circuit is evaluated at build time, so a static decoder must emulate
+  // the whole circuit before it can unmask a single byte.
+  let maskInit = String(profile.maskSeed >>> 0);
+  let circuitCode = '';
+  if (profile.maskCircuit) {
+    const nmv = names[(traceResistant ? 36 : 24) + defs.length];
+    const parts = ['local ' + nmv + '=' + profile.maskCircuit.start];
+    for (const step of profile.maskCircuit.steps) {
+      if (step.op === 'add') parts.push(nmv + '=(' + nmv + '+' + step.c + ')%4294967296');
+      else if (step.op === 'xor') parts.push(nmv + '=bit32.bxor(' + nmv + ',' + step.c + ')');
+      else parts.push(nmv + '=bit32.bor(bit32.lshift(' + nmv + ',' + step.r + '),bit32.rshift(' + nmv + ',32-' + step.r + '))');
+    }
+    circuitCode = parts.join(' ') + ' ';
+    maskInit = nmv;
+  }
   const dispatch = OPS.slice();
   for (let i = dispatch.length - 1; i > 0; i--) {
     const j = rng.randomInt(0, i + 1);
@@ -697,7 +737,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + V(frv) : ' return nil');
     const stateExtra = (defs.length ? ',' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '}' : '') + (funcOpts ? ',' + frv + '=nil' : '');
     const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
-    return factories.join('') + scatterTable + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    return factories.join('') + scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
     PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
@@ -745,7 +785,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   }
   chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + nrv : ' return nil');
   const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
-  return factories.join('') + factoryTable + scatterTable + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') ' + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  return factories.join('') + factoryTable + scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + maskInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') ' + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
