@@ -61,9 +61,11 @@ test('a patched bootstrap state fails the sealed integrity check', () => {
   // table.concat(expectedOrder, ","), #expectedOrder, chunkBudget): anchor on
   // the full tail — the concat with the single-comma separator immediately
   // followed by the length operand and the budget — so unrelated table.concat
-  // calls cannot match. darklua may normalize the string quote style, so both
-  // single and double quotes are accepted (backreference).
-  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3\),#[A-Za-z_][A-Za-z0-9_]*,\d+\)/;
+  // calls cannot match. darklua renames locals (so expectedOrder and the
+  // chunkBudget local both surface as identifiers, never digits) and may
+  // normalize the string quote style, so both single and double quotes are
+  // accepted (backreference).
+  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3\),#[A-Za-z_][A-Za-z0-9_]*,[A-Za-z_][A-Za-z0-9_]*\)/;
   assert.equal((code.match(pattern) || []).length, 1, 'integrity check call not found exactly once');
   const tampered = code.replace(pattern, (m, a, b) => a + ',' + (Number(b) + 1) + ',table.concat(');
   const result = run(tampered);
