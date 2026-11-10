@@ -291,6 +291,15 @@ function compileVmProgram(source) {
         const count = parseArgs();
         if (S.failed) return;
         cur.ops.push({ op: 'CALL_METHOD', count });
+      } else if (peek().t === '[') {
+        // v3.13.21: computed index read t[k]. GET_PROP consumes the key and
+        // replaces the object slot with the indexed value (no DUP needed),
+        // so chains like m[1][1].tag and cfg.list[2]:Connect() work inline.
+        S.p++;
+        parseAndOr();
+        expect(']');
+        if (S.failed) return;
+        cur.ops.push({ op: 'GET_PROP' });
       } else if (peek().t === '(') {
         const count = parseArgs();
         if (S.failed) return;
@@ -485,6 +494,63 @@ function compileVmProgram(source) {
     cur.labels.set(exitLabel, cur.ops.length);
     expectKw('end');
   }
+  // v3.13.21: statement-level lookahead for indexed assignments. Walks a
+  // prefix-access chain (mixed '.' / '[' with balanced brackets) and only
+  // claims the statement when the chain contains an index and terminates at
+  // '='; pure '.' chains keep the existing handler below, and anything
+  // else (call statements, expression reads) falls through to parsePrimary.
+  function isIndexAssignAhead() {
+    let q = S.p + 1;
+    let hasIndex = false;
+    for (;;) {
+      const a = tokens[q];
+      if (a && a.t === '.' && tokens[q + 1] && tokens[q + 1].t === 'id') { q += 2; continue; }
+      if (a && a.t === '[') {
+        hasIndex = true;
+        let depth = 0;
+        while (tokens[q]) {
+          if (tokens[q].t === '[') { depth++; q++; continue; }
+          if (tokens[q].t === ']') { depth--; q++; if (depth === 0) break; continue; }
+          q++;
+        }
+        if (depth !== 0) return false;
+        continue;
+      }
+      return !!(a && a.t === '=' && hasIndex);
+    }
+  }
+  // v3.13.21: t[k] = v and mixed chains (t.a[k] = v, m[1][1].tag = v).
+  // Every non-final accessor resolves through GET_PROP; the final object
+  // and key stay on the stack and SET_PROP pops obj/key/value in Lua's
+  // __newindex order. Keywords can never be assignment roots.
+  function parseIndexAssign(rootName) {
+    if (KEYWORDS.has(rootName)) { S.failed = true; return; }
+    if (cur.vars.has(rootName)) cur.ops.push({ op: 'LOAD_VAR', idx: cur.vars.get(rootName) });
+    else cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex(rootName) });
+    S.p++;
+    for (;;) {
+      const t = peek();
+      if (t.t === '.') {
+        const nameTok = tokens[S.p + 1];
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
+        cur.ops.push({ op: 'PUSH_STRING', text: nameTok.v });
+        S.p += 2;
+      } else if (t.t === '[') {
+        S.p++;
+        parseAndOr();
+        expect(']');
+        if (S.failed) return;
+      } else { S.failed = true; return; }
+      const nxt = peek();
+      if (nxt && (nxt.t === '.' || nxt.t === '[')) { cur.ops.push({ op: 'GET_PROP' }); continue; }
+      expect('=');
+      if (S.failed) return;
+      parseAndOr();
+      if (S.failed) return;
+      cur.ops.push({ op: 'SET_PROP' });
+      return;
+    }
+  }
   function parseStatement() {
     if (S.failed) return;
     const tok = peek();
@@ -536,13 +602,20 @@ function compileVmProgram(source) {
       return;
     }
     if (tok.v === 'print') {
+      // v3.13.21: print(a, b, ...) is a plain call to the global print —
+      // identical semantics to Lua (one line, tab-separated, all arguments
+      // evaluated before the call). This lifts the old single-argument
+      // limit that silently excluded most real scripts from the VM.
       S.p++;
-      expect('(');
+      cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex('print') });
+      const count = parseArgs();
       if (S.failed) return;
-      parseAndOr();
-      expect(')');
-      if (S.failed) return;
-      cur.ops.push({ op: 'PRINT' });
+      cur.ops.push({ op: 'CALL', count });
+      cur.ops.push({ op: 'POP' });
+      return;
+    }
+    if (tokens[S.p + 1] && (tokens[S.p + 1].t === '[' || tokens[S.p + 1].t === '.') && isIndexAssignAhead()) {
+      parseIndexAssign(tok.v);
       return;
     }
     if (tokens[S.p + 1] && tokens[S.p + 1].t === '.') {

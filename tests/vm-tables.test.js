@@ -51,8 +51,8 @@ test('table builds are deterministic under seed', () => {
   assert.equal(a, b);
 });
 
-test('unsupported index reads still fall back and run', () => {
-  const source = 'local t = { 1, 2, 3 }\nprint("fb", t[2])';
+test('unsupported generic for still falls back and runs', () => {
+  const source = 'local t = { 1, 2, 3 }\nfor k, v in pairs(t) do\nprint("fb", v)\nend';
   assert.equal(compileVmProgram(source), null);
   const code = obfuscate(source, { randomVM: true, seed: 'vm-tbl-fb' });
   const result = run(code);
