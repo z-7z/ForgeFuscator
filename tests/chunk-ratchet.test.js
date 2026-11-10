@@ -46,3 +46,23 @@ test('closures keep working after ratcheted slot teardown (v3.13.12)', () => {
 test('ratcheted output changes between builds', () => {
   assert.notEqual(obfuscate('print(1)', { antiDumper: true }), obfuscate('print(1)', { antiDumper: true }));
 });
+test('large lazy-region builds with antiDumper run intact (v3.13.12.1 regression)', () => {
+  const lines = [];
+  for (let i = 0; i < 220; i++) lines.push('local v' + i + '=' + (i * 7 + 1) + ' local w' + i + '=v' + i + '*' + (i % 9 + 2));
+  lines.push('print(w100 + w150)');
+  const big = lines.join('' + String.fromCharCode(10)) ;
+  const expect = (100 * 7 + 1) * (100 % 9 + 2) + (150 * 7 + 1) * (150 % 9 + 2);
+  const variants = [
+    { antiDumper: true, lazyRegions: true },
+    { antiDumper: true, hideVM: true },
+    { antiDumper: true, hideVM: true, tripleEncryption: true, doubleEncryption: true },
+    { antiDumper: true, tripleEncryption: true, doubleEncryption: true, traceResistant: true, compress: true, decoys: true },
+    { protection: 'max' },
+  ];
+  for (const extra of variants) {
+    const result = run(obfuscate(big, extra), 'big');
+    assert.equal(result.status, 0, JSON.stringify(extra) + ': ' + result.stderr);
+    assert.equal(result.stdout, String(expect) + '\n', JSON.stringify(extra));
+  }
+});
+
