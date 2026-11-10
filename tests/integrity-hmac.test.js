@@ -66,16 +66,17 @@ test('a patched bootstrap state fails the sealed integrity check', () => {
   // normalize the string quote style, so both single and double quotes are
   // accepted (backreference).
   const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3\),#[A-Za-z_][A-Za-z0-9_]*,[A-Za-z_][A-Za-z0-9_]*\)/g;
-  const diag = [];
-  diag.push('SITES=' + JSON.stringify([...code.matchAll(/table\.concat\([^)]*\)/g)].map(m => code.slice(Math.max(0, m.index - 130), m.index + 60))));
   const matches = [...code.matchAll(pattern)];
-  diag.push('MATCHES=' + matches.length);
+  assert.ok(matches.length >= 1, 'integrity check call not found');
+  // Random chunk data can coincidentally contain the same shape, so tamper
+  // each candidate site (terminal state + 1) until one aborts with E70 —
+  // only the real sealed integrity check reacts that way; corrupting string
+  // data instead fails earlier with E53.
   let sawE70 = false;
   for (const m of matches) {
     const tampered = code.slice(0, m.index) + m[0].replace(/^(\d+),(\d+)/, (all, a, b) => a + ',' + (Number(b) + 1)) + code.slice(m.index + m[0].length);
     const result = run(tampered);
-    diag.push('TAMPER status=' + result.status + ' err=' + (result.stderr || '').slice(0, 160).replace(/\s+/g, ' ') + ' out=' + (result.stdout || '').slice(0, 80));
     if ((result.stderr || '').includes('E70') || (result.stdout || '').includes('E70')) { sawE70 = true; break; }
   }
-  assert.ok(sawE70, diag.join('\n'));
+  assert.ok(sawE70, 'no tampered candidate site aborted with E70');
 });
