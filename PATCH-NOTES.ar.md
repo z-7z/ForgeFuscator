@@ -49,6 +49,14 @@ Roblox APIs وnative `__namecall` تحتاج اختبارًا داخل المض�
 لا يمكن ضمان إخفاء VM تمامًا أو منع اعتراض `loadstring` وفك التشفير على جهاز يملكه المحلل. لم تُضف حماية ضد كل أدوات التحليل ولا وعد بتكافؤ Luraph/Prometheus.
 
 
+## v3.13.12 — Key Ratchet (داخل antiDumper)
+
+- مفتاح الـ payload صار يتقدم عبر سلسلة HKDF مرة واحدة بعد كل مقطع يُستهلك: مفتاح كل chunk يُشتق من حالة السلسلة عند موضع استهلاكه بالضبط.
+- النتيجة: أي dump للذاكرة في منتصف التشغيل ما يقدر يفك المقاطع المستهلكة سابقًا — مفاتيحها انتهت من الوجود، والدرع الحالي (memory wipe) كان يفك كل شي بمفتاح واحد ثابت طول التشغيل.
+- يتكامل مع doubleEncryption وtripleEncryption: كل الطبقات تشتق من نفس الحالة المتقدمة.
+- بدون تغيير على ChaCha20-Poly1305 أو HKDF-SHA256 أو Poly1305 (قاعدة 1)؛ يعمل فقط داخل خيار antiDumper الموجود (default off — قاعدة 3).
+- اختبارات جديدة: تشغيل فعلي في luau لمزيج antiDumper مع كل طبقات التشفير + Protection: Max وroblox.
+
 ## v3.13.11.2 — مصفوفة توافق LuaU كاملة (اختبارات)
 
 - توسيع تغطية الاختبارات: كل خيار أُضيف بعد v3.13 (antiDumper، traceResistant، antiLogger، antiEnvProbe، decoys، compress، compact، bogusFlow، antiConstant، stringSplit، randomVM، doubleEncryption، tripleEncryption، coroutineIsolate) صار يُختبر فوق قاعدة antiDumper+traceResistant — التركيبة نفسها التي سرّبت خطأ `return local` في v3.13.11 دون أن يكشفها CI.

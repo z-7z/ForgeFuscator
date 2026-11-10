@@ -241,6 +241,18 @@ function obfuscate(source, options) {
   const keyShareA = evaluateCircuit(keyCircuit);
   const payloadKey = tripleKeySplit ? (() => { const keyShareB = evaluateCircuit(keyCircuitB); return Buffer.from(keyShareA.map((b, i) => b ^ keyShareB[i])); })() : keyShareA;
   const chunkSalt = Buffer.concat([Buffer.from('LUAU-CHUNK-HKDF-v2:'), randomBytes(16)]);
+  // v3.13.12 (key ratchet, antiDumper): the payload master key advances
+  // through a per-build HKDF chain — once per consumed chunk. Every
+  // sealed envelope key is derived from the chain state at its own
+  // consumption position, so a memory dump taken mid-run can no longer
+  // decrypt already-consumed chunks: their key material no longer exists.
+  // Primitives untouched (rule 1); active only inside antiDumper (rule 3).
+  const ratchetSalt = Buffer.concat([Buffer.from('LUAU-RATCHET-V1:'), randomBytes(16)]);
+  function ratchetMaster(steps) {
+    let key = payloadKey;
+    if (config.antiDumper) for (let step = 0; step < steps; step++) key = Buffer.from(hkdfSync('sha256', key, ratchetSalt, Buffer.from('LUAU-RATCHET-V1'), 32));
+    return key;
+  }
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
     const j = buildRng.randomBytes(1)[0] % (i + 1);
@@ -269,7 +281,7 @@ function obfuscate(source, options) {
     const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":" + randomBytes(8).toString('hex'));
     const chunkInfo = Buffer.from(buildID + ':' + role + ':' + ordinal + ':' + bytes.length);
-    const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
+    const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', ratchetMaster(ordinal), chunkSalt, chunkInfo, 32)) : undefined;
     const plainBytes = config.antiTamper ? Buffer.concat([header, bytes]) : bytes;
     // v3.11: compress first, then the optional inner AEAD layer wraps the
     // compressed bytes, then the outer envelope seals the result. The inner
@@ -285,12 +297,12 @@ function obfuscate(source, options) {
     // untouched (rule 1).
     const tripleInfo = (config.tripleEncryption && isDerivedPayload) ? Buffer.from('LUAU-TRIPLE-V3:' + role + ':' + ordinal + ':' + bytes.length) : null;
     if (tripleInfo !== null) {
-      const tripleKeyBytes = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, tripleInfo, 32));
+      const tripleKeyBytes = Buffer.from(hkdfSync('sha256', ratchetMaster(ordinal), chunkSalt, tripleInfo, 32));
       const triple = encrypt(contentBytes, tripleKeyBytes, undefined, Buffer.from('LUAU-TRIPLE-V3'));
       contentBytes = Buffer.concat([triple.tag, triple.nonce, triple.ciphertext]);
     }
     if (innerInfo !== null) {
-      const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
+      const innerKey = Buffer.from(hkdfSync('sha256', ratchetMaster(ordinal), chunkSalt, innerInfo, 32));
       const inner = encrypt(contentBytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V2'));
       contentBytes = Buffer.concat([inner.tag, inner.nonce, inner.ciphertext]);
     }
@@ -491,7 +503,8 @@ ${config.runtimeStateChain ? `${config.traceResistant ? 'box.st' : 'state'}=((bi
 if ${config.traceResistant ? 'box.st' : 'state'}~=expectedState[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
 elseif ${config.traceResistant ? 'box.nr' : 'nextRead'}>chunkBudget or (index~=terminalA and index~=terminalB) then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
 elseif ${config.traceResistant ? 'box.st' : 'state'}~=${terminalState} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
-${config.traceResistant ? `box.cr=box.nr
+${config.antiDumper && internalDecoderReady ? `if ${runtimeNames.derived} then ${runtimeNames.derived}=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(ratchetSalt)},${luaStr(Buffer.from('LUAU-RATCHET-V1'))}) end
+` : ''}${config.traceResistant ? `box.cr=box.nr
 box.rd=${runtimeNames.chunks}[index]` : `chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]`}
 if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
