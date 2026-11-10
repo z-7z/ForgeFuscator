@@ -221,6 +221,7 @@ function obfuscate(source, options) {
     inflate: `z_${createSymbols().name}`,
     kdf: `r_${createSymbols().name}`,
     derived: `p_${createSymbols().name}`,
+    chain: `y_${createSymbols().name}`,
     chunks: `c_${createSymbols().name}`,
   };
   // Compact builds share one symbol decoder across every sealed envelope.
@@ -241,11 +242,15 @@ function obfuscate(source, options) {
   const keyShareA = evaluateCircuit(keyCircuit);
   const payloadKey = tripleKeySplit ? (() => { const keyShareB = evaluateCircuit(keyCircuitB); return Buffer.from(keyShareA.map((b, i) => b ^ keyShareB[i])); })() : keyShareA;
   const chunkSalt = Buffer.concat([Buffer.from('LUAU-CHUNK-HKDF-v2:'), randomBytes(16)]);
-  // v3.13.12.1: the key ratchet was withdrawn — runtime chain state could
-  // desynchronize from build-time keys on hideVM/triple/lazy combinations
-  // (E53: Integrity check failed). Keys derive from payloadKey exactly as
-  // in v3.13.11 until the ratchet is redesigned with read-number-anchored
-  // advancement.
+  // v3.13.13 (read-number-anchored key ratchet, inside antiDumper): each
+  // derived payload chunk advances a one-way HKDF chain INSIDE its own
+  // closure before deriving its outer envelope key, exactly once per
+  // consumed chunk, in the E44-verified consumption order. The build
+  // mirrors the identical sequence, so build/runtime desync is
+  // structurally impossible — the closure itself is the only advancer
+  // (fixes the v3.13.12 E53 failure mode).
+  const RATCHET_SEED_INFO = Buffer.from('LUAU-RATCHET-SEED-V2');
+  let ratchetChain = null;
   const layout = [1, 2, 3, 4, 5, 6, 7, 8];
   for (let i = layout.length - 1; i > 0; i--) {
     const j = buildRng.randomBytes(1)[0] % (i + 1);
@@ -274,7 +279,22 @@ function obfuscate(source, options) {
     const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":" + randomBytes(8).toString('hex'));
     const chunkInfo = Buffer.from(buildID + ':' + role + ':' + ordinal + ':' + bytes.length);
-    const chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
+    // v3.13.13: outer envelope key of a derived chunk comes from the
+    // ratchet chain state at its consumption position (antiDumper only);
+    // the runtime closure performs the identical advance-then-derive.
+    const useRatchet = isDerivedPayload && config.antiDumper;
+    const advInfo = Buffer.from('LUAU-RATCHET-ADV-V2:' + ordinal);
+    let chunkKey;
+    if (useRatchet) {
+      if (ratchetChain === null) ratchetChain = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, RATCHET_SEED_INFO, 32));
+      ratchetChain = Buffer.from(hkdfSync('sha256', ratchetChain, chunkSalt, advInfo, 32));
+      chunkKey = Buffer.from(hkdfSync('sha256', ratchetChain, chunkSalt, chunkInfo, 32));
+    } else {
+      chunkKey = isDerivedPayload ? Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, chunkInfo, 32)) : undefined;
+    }
+    const keyInput = useRatchet ? runtimeNames.chain : runtimeNames.derived;
+    const ratchetAdvance = useRatchet ? `${runtimeNames.chain}=${runtimeNames.kdf}(${runtimeNames.chain},${luaStr(chunkSalt)},${luaStr(advInfo)})`
+` : '';
     const plainBytes = config.antiTamper ? Buffer.concat([header, bytes]) : bytes;
     // v3.11: compress first, then the optional inner AEAD layer wraps the
     // compressed bytes, then the outer envelope seals the result. The inner
@@ -301,7 +321,7 @@ function obfuscate(source, options) {
     }
     const envelope = encrypt(contentBytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
-    const pieces = isDerivedPayload ? { declarations: [], assemble: `local reconstructedKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
+    const pieces = isDerivedPayload ? { declarations: [], assemble: `${ratchetAdvance}local reconstructedKey=${runtimeNames.kdf}(${keyInput},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` } : keySource(envelope.key, symbols.encode, keyAssembler);
     const values = ['ciphertext', 'nonce', 'tag', 'aad'].map(name => symbols.encode(envelope[name]));
     const names = { ciphertext: `c_${symbols.name}`, nonce: `n_${symbols.name}`, tag: `t_${symbols.name}`, aad: `a_${symbols.name}`, plaintext: `p_${symbols.name}` };
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
@@ -313,7 +333,7 @@ if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` 
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 ${TR ? `local s={}
 s.ct=${values[0]} s.n=${values[1]} s.t=${values[2]} s.a=${values[3]}${isDerivedPayload ? `
-s.k=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` : `
+${ratchetAdvance}s.k=${runtimeNames.kdf}(${keyInput},${luaStr(chunkSalt)},${luaStr(chunkInfo)})` : `
 ${pieces.assemble}`}` : `local ${names.ciphertext}=${values[0]}
 local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
@@ -444,7 +464,7 @@ end` : '';
   // runs — engine, settings, derived key, AEAD decoder, KDF, bootstrap key
   // and inflate helper are released along with every remaining chunk slot, so
   // nothing decryptable survives in memory while the payload executes.
-  const memoryWipe = config.antiDumper ? `engine=nil settings=nil ${runtimeNames.kdf}=nil ${runtimeNames.derived}=nil ${bootstrapKeyName}=nil ${decoderName}=nil${config.compress ? ' ' + runtimeNames.inflate + '=nil' : ''} for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end` : '';
+  const memoryWipe = config.antiDumper ? `engine=nil settings=nil ${runtimeNames.kdf}=nil ${runtimeNames.derived}=nil ${runtimeNames.chain}=nil ${bootstrapKeyName}=nil ${decoderName}=nil${config.compress ? ' ' + runtimeNames.inflate + '=nil' : ''} for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end` : '';
   const checkpoint = [config.antiHook ? 'verifyRuntime()' : '', config.antiEnvProbe ? 'verifyEnv()' : '', config.antiLogger ? 'verifyLogger()' : ''].filter(Boolean).join(' ');
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
 if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
@@ -477,6 +497,7 @@ ${config.compress ? `local ${runtimeNames.inflate}=(function() ${emitInflateSour
   local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
+local ${runtimeNames.chain}
 ${config.traceResistant ? 'local box={cr=0}' : 'local chunkReads=0'}
 local chunkBudget=${runtimeOrder.length + terminalCount}
 local expectedOrder={${runtimeOrder.join(',')}}
@@ -521,7 +542,8 @@ ${tripleKeySplit ? `local verifierB=interpret(${runtimeNames.take}(${verifierIDB
 local shareA=verifier() local shareB=verifierB() verifier=nil verifierB=nil
 local shareOut=table.create(32) for i=1,32 do shareOut[i]=string.char(bit32.bxor(string.byte(shareA,i),string.byte(shareB,i))) end
 ${runtimeNames.derived}=table.concat(shareOut)` : `${runtimeNames.derived}=verifier()
-verifier=nil`}` : ''}
+verifier=nil`}${config.antiDumper ? `
+${runtimeNames.chain}=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(RATCHET_SEED_INFO)})` : ''}` : ''}
 `;
   if (hybrid) {
     body += `local nativeLoader=environment[${luaStr(Buffer.from('__xor_loadbytecode'))}]
