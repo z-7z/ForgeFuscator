@@ -888,7 +888,7 @@ function freshNames(count) {
 // returns through the RETURN opcode instead of falling off the end.
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
-  const names = freshNames((traceResistant ? 41 : 25) + defs.length);
+  const names = freshNames((traceResistant ? 39 : 25) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
@@ -977,11 +977,14 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // `for nv.x=1,n do` is a syntax error ("Expected 'in'"). The jump-mask
     // resync below therefore uses a dedicated bare scratch local.
     const fsc = names[37];
-    // v3.13.22: multi-return scratch (iterator tuples). These are state
-    // TABLE FIELDS, never bare locals — the trace-resistant interpreter
-    // keeps every piece of runtime state inside the single state table
-    // (see tests/trace-resistant.test.js: exactly four `local` statements).
-    const ft1 = names[38], ft2 = names[39], ft3 = names[40];
+    // v3.13.22.2 (E95): multi-return scratch (iterator tuples). The tuple
+    // is captured through table.pack into ONE state-table field — never a
+    // multi-target assignment from a multi-return call and never bare
+    // locals — so the trace-resistant interpreter keeps every piece of
+    // runtime state inside the single state table (exactly four `local`
+    // statements) and the emitted chunk stays on bytecode shapes the
+    // runtime engine already executes for CALL.
+    const ftp = names[38];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -1016,8 +1019,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       RETURN: V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 break',
       MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
       LEN: V(fst) + '[' + V(fs) + ']=#' + V(fst) + '[' + V(fs) + ']',
-      CALL_TUPLE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(ft1) + ',' + V(ft2) + ',' + V(ft3) + '=' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + ')) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '+3 ' + V(fst) + '[' + V(fs) + '-2]=' + V(ft1) + ' ' + V(fst) + '[' + V(fs) + '-1]=' + V(ft2) + ' ' + V(fst) + '[' + V(fs) + ']=' + V(ft3),
-      FOR_IN: V(fa) + '=' + nr + '() ' + V(fx) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ft1) + ',' + V(ft2) + ',' + V(ft3) + '=' + V(fv) + '[' + V(fa) + '](' + V(fv) + '[' + V(fx) + '],' + V(fv) + '[' + V(fy) + ']) if ' + V(ft1) + '==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + V(fy) + ']=' + V(ft1) + ' ' + V(fv) + '[' + V(nfc) + ']=' + V(ft1) + ' if ' + V(nfr) + '>0 then ' + V(fv) + '[' + V(nfr) + ']=' + V(ft2) + ' end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + V(nfo) + ']=' + V(ft3) + ' end end',
+      CALL_TUPLE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(ftp) + '=table.pack(' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + '))) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '+3 ' + V(fst) + '[' + V(fs) + '-2]=' + V(ftp) + '[1] ' + V(fst) + '[' + V(fs) + '-1]=' + V(ftp) + '[2] ' + V(fst) + '[' + V(fs) + ']=' + V(ftp) + '[3]',
+      FOR_IN: V(fa) + '=' + nr + '() ' + V(fx) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=table.pack(' + V(fv) + '[' + V(fa) + '](' + V(fv) + '[' + V(fx) + '],' + V(fv) + '[' + V(fy) + '])) if ' + V(ftp) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + V(fy) + ']=' + V(ftp) + '[1] ' + V(fv) + '[' + V(nfc) + ']=' + V(ftp) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + V(nfr) + ']=' + V(ftp) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + V(nfo) + ']=' + V(ftp) + '[3] end end',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {

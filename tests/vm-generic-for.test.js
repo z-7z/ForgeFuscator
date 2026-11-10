@@ -27,14 +27,14 @@ function assertRuns(source, label, needle) {
   assert.ok((result.stdout || '').includes(needle), label + ' output: ' + result.stdout);
 }
 
-function emitSeededVm(source, seed) {
+function emitSeededVm(source, seed, traceResistant) {
   const program = compileVmProgram(source);
   assert.notEqual(program, null, 'source must be inside the VM subset');
   buildRng.setBuildSeed(seed);
   try {
     const profile = buildProfile(buildRng);
     const bytes = serializeProgram(program, profile);
-    return emitVmSource(bytes, profile, program.varCount, false, program.globals, program.functions);
+    return emitVmSource(bytes, profile, program.varCount, !!traceResistant, program.globals, program.functions);
   } finally { buildRng.clearBuildSeed(); }
 }
 
@@ -47,7 +47,7 @@ test('pairs iteration runs in the VM', () => {
 });
 
 test('ipairs preserves order in the VM', () => {
-  assertRuns('local t = { "one", "two", "three" }\nlocal out = ""\nfor i, v in ipairs(t) do\nout = out .. i .. v\nend\nprint("ipairs", out)', 'ipairs order', '1one2two3three');
+  assertRuns('local t = { "one", "two", "three" }\nlocal out = "R:"\nfor i, v in ipairs(t) do\nout = out .. i .. v\nend\nprint("ipairs", out)', 'ipairs order', 'R:1one2two3three');
 });
 
 test('single-variable generic for runs in the VM', () => {
@@ -72,6 +72,19 @@ test('nested generic for runs in the VM', () => {
 
 test('generic for runs inside VM functions', () => {
   assertRuns('local function count(t)\nlocal n = 0\nfor k, v in pairs(t) do\nn = n + 1\nend\nreturn n\nend\nprint("fn", count({ a = 1, b = 2, c = 3 }))', 'fn for-in', '3');
+});
+
+test('generalized iteration without a call still falls back', () => {
+  // `for i, v in t` has no iterator call to widen, and a call mixed into a
+  // multi-expression explist is rejected, so both stay outside the subset.
+  assert.equal(compileVmProgram('local t = { 1, 2, 3 }\nfor i, v in t do\nprint("fb", i, v)\nend'), null);
+  assert.equal(compileVmProgram('local function f()\nreturn next, { x = 1 }\nend\nfor k in next, f() do\nprint(k)\nend'), null);
+});
+
+test('generic for trace-resistant emission keeps the single-table property', () => {
+  const source = 'local t = { q = 7 }\nfor k, v in pairs(t) do\nprint("tr", k, v)\nend';
+  const emission = emitSeededVm(source, 'vm-forin-tr-locals', true);
+  assert.equal((emission.match(/\blocal\b/g) || []).length, 4, 'trace-resistant VM must keep exactly four locals');
 });
 
 test('generic for runs in trace-resistant builds', () => {

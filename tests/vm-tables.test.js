@@ -66,7 +66,9 @@ test('table VM emission is deterministic under seed', () => {
 });
 
 test('unsupported generic for still falls back and runs', () => {
-  const source = 'local t = { 1, 2, 3 }\nfor k, v in pairs(t) do\nprint("fb", v)\nend';
+  // v3.13.22: pairs iteration now runs inside the VM, so the still-
+  // unsupported shape is generalized iteration (`for i, v in t`).
+  const source = 'local t = { 1, 2, 3 }\nlocal n = 0\nfor i, v in t do\nn = n + v\nend\nprint("fb", n)';
   assert.equal(compileVmProgram(source), null);
   const code = obfuscate(source, { randomVM: true, seed: 'vm-tbl-fb' });
   const result = run(code);
