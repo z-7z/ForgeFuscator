@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN', 'FOR_IN', 'CALL_TUPLE'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -460,11 +460,88 @@ function compileVmProgram(source) {
     // The loop body's RETURN ended ITS block, not this one.
     cur.returned = false;
   }
+  // v3.13.22: generic for `for k, v in pairs(t) do ... end`. The iterator
+  // triple (func, state, control) is evaluated once into three hidden
+  // register slots; FOR_IN steps it each pass, stores the results into the
+  // user variables and masked-jumps to the exit label when the first
+  // result is nil. The LAST explist expression may end in a call: that CALL
+  // (or CALL_METHOD) is widened to CALL_TUPLE so pairs(t)/ipairs(t) push
+  // all three iterator values instead of only the first return.
+  function parseForInBody(names) {
+    let exprs = 0;
+    parseAndOr();
+    if (S.failed) return;
+    exprs++;
+    while (peek() && peek().t === ',') {
+      if (exprs >= 3) { S.failed = true; return; }
+      S.p++;
+      parseAndOr();
+      if (S.failed) return;
+      exprs++;
+    }
+    // v3.13.22.1 (E92 fix): the iterator triple must land on the stack as
+    // EXACTLY three values (f, s, c) before the three STORE_VAR pops below.
+    // A single call expression already contributes all three through
+    // CALL_TUPLE, so it must NOT be padded — the previous unconditional
+    // padding left five values and the stores popped three nils, leaving
+    // the iterator function nil ("attempt to call a nil value"). Forms
+    // without a call only support 2-3 plain expressions (`next, t`):
+    // generalized iteration (`for x in t`) cannot be represented without
+    // the host's __iter/array semantics, so it fails and falls back.
+    const last = cur.ops[cur.ops.length - 1];
+    if (last && (last.op === 'CALL' || last.op === 'CALL_METHOD')) {
+      if (exprs !== 1) { S.failed = true; return; }
+      last.op = 'CALL_TUPLE';
+    } else {
+      if (exprs === 1) { S.failed = true; return; }
+      while (exprs < 3) { cur.ops.push({ op: 'PUSH_NIL' }); exprs++; }
+    }
+    expectKw('do');
+    if (S.failed) return;
+    const base = '__forin_' + cur.labelCounter++;
+    const itF = newVar(base + '_f');
+    const itS = newVar(base + '_s');
+    const itC = newVar(base + '_c');
+    const kv = newVar(names[0]);
+    const vv = names[1] ? newVar(names[1]) : 0;
+    const wv = names[2] ? newVar(names[2]) : 0;
+    cur.ops.push({ op: 'STORE_VAR', idx: itC });
+    cur.ops.push({ op: 'STORE_VAR', idx: itS });
+    cur.ops.push({ op: 'STORE_VAR', idx: itF });
+    const loopLabel = newLabel();
+    const exitLabel = newLabel();
+    cur.labels.set(loopLabel, cur.ops.length);
+    cur.ops.push({ op: 'FOR_IN', k: kv, v: vv, w: wv, itF, itS, itC, label: exitLabel });
+    cur.loopExits.push(exitLabel);
+    parseBlock(['end']);
+    cur.loopExits.pop();
+    if (S.failed) return;
+    cur.ops.push({ op: 'JMP', label: loopLabel });
+    cur.labels.set(exitLabel, cur.ops.length);
+    expectKw('end');
+    // The loop body's RETURN ended ITS block, not this one.
+    cur.returned = false;
+  }
   function parseFor() {
     S.p++;
     const nameTok = peek();
     if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
     S.p++;
+    const t = peek();
+    if (t && (t.t === ',' || (t.t === 'id' && t.v === 'in'))) {
+      const names = [nameTok.v];
+      while (peek() && peek().t === ',') {
+        S.p++;
+        const nt = peek();
+        if (!nt || nt.t !== 'id' || KEYWORDS.has(nt.v) || names.length >= 3) { S.failed = true; return; }
+        names.push(nt.v);
+        S.p++;
+      }
+      expectKw('in');
+      if (S.failed) return;
+      parseForInBody(names);
+      return;
+    }
     expect('=');
     if (S.failed) return;
     parseAndOr();
@@ -747,7 +824,8 @@ function instrSize(instr) {
   // green lie).
   if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') return 2 + Buffer.from(instr.text, 'utf8').length;
   if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') return 3;
-  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'MAKE_FUNCTION') return 2;
+    if (instr.op === 'FOR_IN') return 9;
+  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'CALL_TUPLE' || instr.op === 'MAKE_FUNCTION') return 2;
   return 1;
 }
 
@@ -771,12 +849,16 @@ function serializeProgram(program, profile) {
       enc([data.length]);
       enc(data);
     } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL') enc([instr.idx]);
-    else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD') enc([instr.count]);
+    else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'CALL_TUPLE') enc([instr.count]);
     else if (instr.op === 'MAKE_FUNCTION') enc([instr.fnIndex]);
     else if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') {
       const target = offsets[labels.get(instr.label)];
       if (target === undefined) throw new Error('unknown VM jump label');
       enc([target & 255, Math.floor(target / 256)]);
+    } else if (instr.op === 'FOR_IN') {
+      const target = offsets[labels.get(instr.label)];
+      if (target === undefined) throw new Error('unknown VM jump label');
+      enc([instr.itF, instr.itS, instr.itC, instr.k, instr.v || 0, instr.w || 0, target & 255, Math.floor(target / 256)]);
     }
   }
   if (bytes.length === 0) throw new Error('empty VM program');
@@ -806,7 +888,7 @@ function freshNames(count) {
 // returns through the RETURN opcode instead of falling off the end.
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
-  const names = freshNames((traceResistant ? 38 : 25) + defs.length);
+  const names = freshNames((traceResistant ? 39 : 25) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
@@ -894,7 +976,32 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // v3.13.21: Luau for-loop counters must be plain local names — a dotted
     // `for nv.x=1,n do` is a syntax error ("Expected 'in'"). The jump-mask
     // resync below therefore uses a dedicated bare scratch local.
-    const fsc = names[37];
+    const fsc = names[37 + defs.length];
+    // v3.13.22.2 (E95/E96): multi-return scratch (iterator tuples). The
+    // tuple is captured through table.pack into ONE state-table field —
+    // never a multi-target assignment from a multi-return call and never
+    // bare locals — so the trace-resistant interpreter keeps every piece
+    // of runtime state inside the single state table (exactly four `local`
+    // statements) and the emitted chunk stays on bytecode shapes the
+    // runtime engine already executes for CALL. E96: the runtime engine
+    // mis-evaluates call arguments that are double-indirection register
+    // reads (fv[fvIdx](fv[sIdx], fv[cIdx])) inside the huge TR dispatch
+    // chain — the iterator received nil and failed with "table expected,
+    // got nil". v3.13.22.3 (E97): the REAL root cause was never the call
+    // shape — the TR reader keeps its decode scratch in the nv.fx
+    // state field (it cannot afford a fifth local), so EVERY operand
+    // read clobbers nv.fx. FOR_IN held the state slot index in fx
+    // across six further nr() reads; fx ended up holding the exit
+    // label's high byte and fv[fx] was nil — next(nil, control) died
+    // with "invalid argument #1 (table expected, got nil)". The FOR_IN
+    // body therefore never touches fx: operands ride
+    // fa/ft/fy/nfc/nfr/nfo/fz/fo and the call materializes only the
+    // iterator function (CALL shape: field func + GETTABLE args in
+    // argument position, both proven by the TR runtime bisect).
+    // fsc/ftp indexes also shift with defs.length so they cannot
+    // collide with the mask-circuit variable (nmv) in builds that
+    // carry VM functions (latent TR + function + jump collision).
+    const ftp = names[38 + defs.length];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -929,6 +1036,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       RETURN: V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 break',
       MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
       LEN: V(fst) + '[' + V(fs) + ']=#' + V(fst) + '[' + V(fs) + ']',
+                  CALL_TUPLE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(ftp) + '=table.pack(' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + '))) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '+3 ' + V(fst) + '[' + V(fs) + '-2]=' + V(ftp) + '[1] ' + V(fst) + '[' + V(fs) + '-1]=' + V(ftp) + '[2] ' + V(fst) + '[' + V(fs) + ']=' + V(ftp) + '[3]',
+                              FOR_IN: V(fa) + '=' + nr + '() ' + V(ft) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=' + V(fv) + '[' + V(fa) + '] ' + V(fk) + '=table.pack(' + V(ftp) + '(' + V(fv) + '[' + V(ft) + '],' + V(fv) + '[' + V(fy) + '])) if ' + V(fk) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + V(fy) + ']=' + V(fk) + '[1] ' + V(fv) + '[' + V(nfc) + ']=' + V(fk) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + V(nfr) + ']=' + V(fk) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + V(nfo) + ']=' + V(fk) + '[3] end end',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
@@ -984,6 +1093,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     RETURN: nrv + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 break',
     MAKE_TABLE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']={}',
     LEN: nst + '[' + nsp + ']=#' + nst + '[' + nsp + ']',
+    CALL_TUPLE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nz + ',' + nrs + ',' + nob + '=' + nfu + '(table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + '+3 ' + nst + '[' + nsp + '-2]=' + nz + ' ' + nst + '[' + nsp + '-1]=' + nrs + ' ' + nst + '[' + nsp + ']=' + nob,
+    FOR_IN: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nrb + '() local ' + nob + '=' + nrb + '() local ' + nlen + '=' + nrb + '() local ' + ns + '=' + nrb + '() local ' + nx + '=' + nrb + '() local ' + ny + '=' + nrb + '() local ' + nz + ',' + na + ',' + nfu + '=' + nvr + '[' + na + '](' + nvr + '[' + nfu + '],' + nvr + '[' + nrs + ']) if ' + nz + '==nil then ' + npc + '=' + nx + '+' + ny + '*256+1 ' + nm + '=' + maskInit + ' for ' + nrs + '=1,' + npc + '-1 do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 end else ' + nvr + '[' + nrs + ']=' + nz + ' ' + nvr + '[' + nob + ']=' + nz + ' if ' + nlen + '>0 then ' + nvr + '[' + nlen + ']=' + na + ' end if ' + ns + '>0 then ' + nvr + '[' + ns + ']=' + nfu + ' end end',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {

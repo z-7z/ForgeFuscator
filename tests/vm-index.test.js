@@ -73,9 +73,9 @@ test('index VM emission is deterministic under seed', () => {
   assert.equal(emitSeededVm(source, 'vm-idx-det'), emitSeededVm(source, 'vm-idx-det'));
 });
 
-test('generic for still falls back and runs', () => {
+test('generic for runs inside the VM (v3.13.22)', () => {
   const source = 'local t = { "x" }\nfor k, v in pairs(t) do\nprint("fb", v)\nend';
-  assert.equal(compileVmProgram(source), null);
+  assert.notEqual(compileVmProgram(source), null);
   const code = obfuscate(source, { randomVM: true, seed: 'vm-idx-fb' });
   const result = run(code);
   assert.equal(result.status, 0, (result.stderr || result.stdout || '').slice(0, 500));
