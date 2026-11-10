@@ -256,3 +256,50 @@ test('VM functions run in luau, plain and trace-resistant (v3.13.10)', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+
+test('VM bytecode ships scattered with decoys, never one blob (v3.13.15)', () => {
+  rng.clearBuildSeed();
+  const program = compileVmProgram('local s=0 for i=1,40 do s=s+i end print(s)');
+  const profile = buildProfile(rng);
+  const bytes = serializeProgram(program, profile);
+  assert.ok(bytes.length > 40);
+  for (const tr of [false, true]) {
+    const source = emitVmSource(Buffer.from(bytes), profile, program.varCount, tr);
+    assert.ok(!source.includes('\n'));
+    const lits = source.match(/"(?:\\\d{3})+"/g) || [];
+    assert.ok(lits.length >= 3, 'expected real pieces plus decoy pieces');
+    for (const l of lits) {
+      assert.ok(l.length < bytes.length * 4 + 2, 'no single literal may hold the whole program');
+    }
+    assert.ok(source.includes('table.concat'));
+  }
+});
+
+test('VM scatter layout is seed-reproducible and runs correctly (v3.13.15)', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { tool } = require('../server/core/tools');
+  const source = 'local x=2;print(x*3+1)';
+  const build = (seed) => {
+    rng.setBuildSeed(seed);
+    const program = compileVmProgram(source);
+    const profile = buildProfile(rng);
+    const emitted = emitVmSource(serializeProgram(program, profile), profile, program.varCount, true);
+    rng.clearBuildSeed();
+    return emitted;
+  };
+  const first = build('scatter-a');
+  assert.notEqual(first, build('scatter-b'), 'different seeds must scatter differently');
+  assert.equal(first, build('scatter-a'), 'same seed must replay the scatter layout');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-scatter-test-'));
+  try {
+    const file = path.join(dir, 'run.luau');
+    fs.writeFileSync(file, first);
+    const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(result.stdout.trim(), '7');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
