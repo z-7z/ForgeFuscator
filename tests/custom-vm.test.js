@@ -173,14 +173,10 @@ test('VM calls run in luau, plain and trace-resistant (v3.13.8)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-call-test-'));
     try {
       const file = path.join(dir, 'run.luau');
-      fs.writeFileSync(file, 'holder={box={value=20},inc=function(s,x) s.box.value=s.box.value+x end}
-holder.box.mul=function(s,x) return s.value*x end
-' + source);
+      fs.writeFileSync(file, 'holder={box={value=20},inc=function(s,x) s.box.value=s.box.value+x end}\nholder.box.mul=function(s,x) return s.value*x end\n' + source);
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(result.stdout.trim(), '4
-66
-2');
+      assert.equal(result.stdout.trim(), '4\n66\n2');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -214,10 +210,7 @@ test('VM control flow runs in luau, plain and trace-resistant (v3.13.9)', () => 
       fs.writeFileSync(file, source);
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(result.stdout.trim(), 'big
-4
-n
-10');
+      assert.equal(result.stdout.trim(), 'big\n4\nn\n10');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -248,14 +241,10 @@ test('VM functions run in luau, plain and trace-resistant (v3.13.10)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-fn-test-'));
     try {
       const file = path.join(dir, 'run.luau');
-      fs.writeFileSync(file, 'holder={box={value=0}}
-' + source);
+      fs.writeFileSync(file, 'holder={box={value=0}}\n' + source);
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(result.stdout.trim(), '10
-120
-42
-42');
+      assert.equal(result.stdout.trim(), '10\n120\n42\n42');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -326,3 +315,4 @@ test('VM rolling-mask seed is computed by a per-build runtime circuit (v3.13.16)
     assert.ok(source.includes('bit32.bxor(') || source.includes('bit32.lshift('), 'runtime circuit must be present');
   }
 });
+

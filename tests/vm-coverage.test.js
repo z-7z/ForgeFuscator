@@ -19,7 +19,8 @@ function run(code) {
 
 // v3.13.19: the supported-subset ceiling is 32KB (was 2048), so real scripts
 // enter the Random VM instead of silently falling back to the plain pipeline.
-function bigSupportedSource(lines = 120) {
+// 140 generated lines land the fixture safely above 6KB inside the window.
+function bigSupportedSource(lines = 140) {
   const parts = [];
   parts.push('local total = 0');
   for (let i = 0; i < lines; i++) {
