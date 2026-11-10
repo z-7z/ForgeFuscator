@@ -16,7 +16,10 @@ test('VM compiler rejects unsupported sources', () => {
   assert.notEqual(compileVmProgram('local t={1,2}'), null);
   // multi-assign is still outside the subset
   assert.equal(compileVmProgram('local a, b = 1, 2'), null);
-  assert.equal(compileVmProgram('for k,v in pairs(t) do end'), null);
+  // v3.13.22 made generic for a supported subset member
+  assert.notEqual(compileVmProgram('for k,v in pairs(t) do end'), null);
+  // four loop variables are still outside the subset
+  assert.equal(compileVmProgram('for a,b,c,d in pairs(t) do end'), null);
   assert.equal(compileVmProgram('repeat print(1) until x'), null);
   assert.equal(compileVmProgram('local x=1 local function f() return x end'), null);
   assert.equal(compileVmProgram('x'.repeat(32769)), null);
