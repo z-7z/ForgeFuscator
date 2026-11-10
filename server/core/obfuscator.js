@@ -127,6 +127,7 @@ function obfuscate(source, options) {
   // force the only configurations that can run there. Encryption is untouched.
   if (config.robloxMode) {
     config.hideVM = false;
+    config.nativeExec = false;
     config.hybrid = false;
     config.sensitiveProfiles = false;
     config.antiHook = false;
@@ -406,11 +407,19 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // chain stay in sync on hideVM+triple builds (E44 fix).
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
   const verifierIDB = (needsEngine && tripleKeySplit) ? seal(compile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
-  const payloadPolicy = regionPolicy(bytecode.length, { enabled: config.lazyRegions, hybrid: Boolean(hybrid) });
+  // v3.13.18 (nativeExec, default off): the payload ships as encrypted source
+  // text and is loaded through the host's loadstring at runtime, so the code
+  // runs at native Luau speed instead of inside the custom bytecode VM.
+  // Chunk encryption, decoys, layers and integrity checks are unchanged
+  // (rule 1); lazy region splitting stays on the bytecode path only.
+  const useNativeExec = config.nativeExec && !hybrid;
+  const payloadPolicy = regionPolicy(bytecode.length, { enabled: config.lazyRegions && !useNativeExec, hybrid: Boolean(hybrid) });
   const lazyPayload = payloadPolicy.enabled;
   const payloadParts = payloadPolicy.count;
   const payloadIDs = [];
-  for (let part = 0; part < payloadParts; part++) {
+  if (useNativeExec) {
+    payloadIDs.push(seal(Buffer.from(compileSource, 'utf8'), 'entry-source'));
+  } else for (let part = 0; part < payloadParts; part++) {
     const start = Math.floor(bytecode.length * part / payloadParts);
     const end = Math.floor(bytecode.length * (part + 1) / payloadParts);
     payloadIDs.push(seal(bytecode.subarray(start, end), 'entry-bytecode'));
@@ -481,6 +490,13 @@ if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))}
   while (chunks.length < chunkTarget) chunks.push(makeFiller());
   for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = makeFiller();
   const chunkTable = chunks.join(',');
+  // v3.13.18: native entry load — used only when useNativeExec; otherwise the
+  // payload keeps running through the custom bytecode VM engine.
+  const nativeEntryLoad = useNativeExec ? `local nativeLoader=environment[${luaStr(Buffer.from('loadstring'))}]
+if type(nativeLoader)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E75', 'Native execution requires source loadstring; disable nativeExec on restricted hosts')}",0) end
+local entry,message=nativeLoader(${runtimeNames.take}(${payloadID}))
+if type(entry)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(message or "${runtimeError('E76', 'Native load failed')}",0) end
+setfenv(entry,environment)` : null;
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
 	if type(loader)~="function" then error("${runtimeError('E17', 'Hidden VM requires source loadstring; use hideVM=false on restricted hosts')}",0) end
@@ -582,7 +598,7 @@ integrityCheck=nil
 local entry=interpret(entryPayload,environment)` : `local integrityCheck=interpret(${runtimeNames.take}(${integrityID}),environment)
 integrityCheck(${stateSeed},${terminalState},table.concat(expectedOrder,\",\"),#expectedOrder,chunkBudget)
 integrityCheck=nil
-local entry=interpret(${runtimeNames.take}(${payloadID}),environment)`) : `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)`}
+${nativeEntryLoad ?? `local entry=interpret(${runtimeNames.take}(${payloadID}),environment)`}`) : `${nativeEntryLoad ?? `local entry=interpret(${lazyPayload ? `table.concat({${payloadIDs.map(id => `${runtimeNames.take}(${id})`).join(',')}})` : `${runtimeNames.take}(${payloadID})`},environment)`}`}
 ${memoryWipe}
 ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;
   // Keep generated symbol calls independent from ordinary bootstrap strings.

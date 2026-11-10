@@ -15,6 +15,7 @@ const OPTS=[
 ["bogusFlow","Bogus Flow","Impossible dead branches that bloat decompiler output; harmless to normal runs.",0],
 ["stringSplit","String Scatter","Split plain string literals into concatenated fragments; no string stays contiguous in bytecode.",0],
 ["randomVM","Random VM","Recompiles supported scripts into a per-build randomized bytecode VM: shuffled opcodes, masked instruction encoding, random register file and dispatch order.",0],
+["nativeExec","Native Exec","Loads the payload via the host loadstring: original Luau speed; encryption unchanged, but weaker anti-dump than the custom VM.",0],
 ["doubleEncryption","Double Encryption","Independent second ChaCha20-Poly1305 layer on payload chunks with its own HKDF-derived key.",0],
 ["antiEnvProbe","Anti Environment Probe","Detects sandbox/probe environments (hooks on loadstring, injected globals) and fails closed. Best-effort.",0],
 ["antiLogger","Anti Logger","Detects sandbox loggers that wrap environment functions (lost builtin identity, per-call timing overhead, post-boot hook drift); on detection it wipes all chunks and fails silently with decoy tokens. Best-effort.",0],
@@ -107,12 +108,12 @@ function apiOptions(){
     // "Request failed" (same class of bug as v3.12.1). Forward only real option
     // names; aliases are mapped, unknown keys are dropped.
     const alias={vmFieldRenaming:"renameVM",encryptedVm:"hideVM",hybridMode:"hybrid"};
-    const real=new Set(["antiTamper","antiHook","renameVM","hideVM","hybrid","controlFlow","runtimeStateChain","lazyRegions","sensitiveProfiles","runtimeLease","robloxMode","compact","antiDumper","antiConstant","compress","decoys","bogusFlow","stringSplit","controlFlowPartial","randomVM","doubleEncryption","antiEnvProbe","antiLogger","traceResistant","coroutineIsolate"]);
+    const real=new Set(["antiTamper","antiHook","renameVM","hideVM","hybrid","controlFlow","runtimeStateChain","lazyRegions","sensitiveProfiles","runtimeLease","robloxMode","compact","antiDumper","antiConstant","compress","decoys","bogusFlow","stringSplit","controlFlowPartial","randomVM","doubleEncryption","antiEnvProbe","antiLogger","traceResistant","coroutineIsolate","nativeExec"]);
     const explicit={protection:S.protection};
     for(const k of Object.keys(o)){const rk=alias[k]||k;if(real.has(rk))explicit[rk]=o[k]!==undefined?!!o[k]:false;}
     return explicit;
   }
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,antiLogger:!!o.antiLogger,traceResistant:!!o.traceResistant,coroutineIsolate:!!o.coroutineIsolate};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,antiLogger:!!o.antiLogger,traceResistant:!!o.traceResistant,coroutineIsolate:!!o.coroutineIsolate,nativeExec:!!o.nativeExec};
 }
 function renderStats(ms){
   let el=document.getElementById("outStats");
