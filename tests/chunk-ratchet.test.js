@@ -66,3 +66,22 @@ test('large lazy-region builds with antiDumper run intact (v3.13.12.1 regression
   }
 });
 
+test('read-number-anchored ratchet runs intact across the failing matrix (v3.13.14)', () => {
+  const lines = [];
+  for (let i = 0; i < 260; i++) lines.push('local v' + i + '=' + (i * 7 + 1) + ' local w' + i + '=v' + i + '*' + (i % 9 + 2));
+  lines.push('print(w100 + w150 + w200)');
+  const big = lines.join('' + String.fromCharCode(10));
+  const expect = (100 * 7 + 1) * (100 % 9 + 2) + (150 * 7 + 1) * (150 % 9 + 2) + (200 * 7 + 1) * (200 % 9 + 2);
+  const variants = [
+    { antiDumper: true, hideVM: true, tripleEncryption: true, doubleEncryption: true, lazyRegions: true },
+    { antiDumper: true, hideVM: true, tripleEncryption: true, doubleEncryption: true, traceResistant: true, compress: true, decoys: true },
+    { antiDumper: true, hideVM: true, randomVM: true, traceResistant: true, lazyRegions: true },
+    { protection: 'max' },
+    { protection: 'roblox' },
+  ];
+  for (const extra of variants) {
+    const result = run(obfuscate(big, extra), 'anchored');
+    assert.equal(result.status, 0, JSON.stringify(extra) + ': ' + result.stderr);
+    assert.equal(result.stdout, String(expect) + '\n', JSON.stringify(extra));
+  }
+});
