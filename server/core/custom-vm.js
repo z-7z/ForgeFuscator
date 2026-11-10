@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 
 function tokenize(source) {
@@ -52,6 +52,9 @@ function tokenize(source) {
     if (ch === '.' && source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
     if (ch === '.') { tokens.push({ t: '.', v: '.' }); i++; continue; }
     if ('+-*/%'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if (ch === '{' || ch === '}') { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if (ch === '[' || ch === ']') { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if (ch === '#') { tokens.push({ t: '#', v: '#' }); i++; continue; }
     if (ch === '=' ) {
       if (source[i + 1] === '=') { tokens.push({ t: '==', v: '==' }); i += 2; continue; }
       tokens.push({ t: '=', v: '=' }); i++; continue;
@@ -189,6 +192,64 @@ function compileVmProgram(source) {
       return S.failed ? 0 : count;
     }
   }
+  // v3.13.20: table constructors. The table is pushed first (MAKE_TABLE),
+  // then every entry is written through DUP / key / value / SET_PROP, so the
+  // table stays as a single stack value afterwards and the evaluation order
+  // matches Lua (entries left to right). Positional entries use the parse-
+  // time counter as an explicit numeric key (max 255 per constructor);
+  // anything unsupported inside a constructor fails the whole program and
+  // falls back to the normal pipeline.
+  function parseTableConstructor() {
+    if (S.failed) return;
+    S.p++; // '{'
+    cur.ops.push({ op: 'MAKE_TABLE' });
+    let positional = 0;
+    if (peek() && peek().t !== '}') {
+      for (;;) {
+        const t = peek();
+        if (!t) { S.failed = true; return; }
+        if (t.t === '[') {
+          // [key] = value
+          S.p++;
+          cur.ops.push({ op: 'DUP' });
+          parseAndOr();
+          expect(']');
+          expect('=');
+          if (S.failed) return;
+          parseAndOr();
+          if (S.failed) return;
+          cur.ops.push({ op: 'SET_PROP' });
+        } else if (t.t === 'id' && tokens[S.p + 1] && tokens[S.p + 1].t === '=') {
+          // name = value
+          const keyName = t.v;
+          if (KEYWORDS.has(keyName)) { S.failed = true; return; }
+          S.p += 2;
+          cur.ops.push({ op: 'DUP' });
+          cur.ops.push({ op: 'PUSH_STRING', text: keyName });
+          parseAndOr();
+          if (S.failed) return;
+          cur.ops.push({ op: 'SET_PROP' });
+        } else {
+          // positional value
+          positional++;
+          if (positional > 255) { S.failed = true; return; }
+          cur.ops.push({ op: 'DUP' });
+          cur.ops.push({ op: 'PUSH_NUMBER', text: String(positional) });
+          parseAndOr();
+          if (S.failed) return;
+          cur.ops.push({ op: 'SET_PROP' });
+        }
+        const sep = peek();
+        if (sep && (sep.t === ',' || sep.t === ';')) {
+          S.p++;
+          if (peek() && peek().t === '}') break;
+          continue;
+        }
+        break;
+      }
+    }
+    expect('}');
+  }
   function parsePrimary() {
     if (S.failed) return;
     const tok = peek();
@@ -204,6 +265,7 @@ function compileVmProgram(source) {
       cur.ops.push({ op: 'PUSH_STRING', text: tok.v }); S.p++;
     }
     else if (tok.t === '(') { S.p++; parseAndOr(); expect(')'); }
+    else if (tok.t === '{') { parseTableConstructor(); }
     else if (tok.t === 'id') {
       if (tok.v === 'function') { parseFunctionLiteral(); }
       else if (tok.v === 'true') { cur.ops.push({ op: 'PUSH_TRUE' }); S.p++; }
@@ -243,6 +305,13 @@ function compileVmProgram(source) {
       cur.ops.push({ op: 'PUSH_NUMBER', text: '0' });
       parseUnary();
       cur.ops.push({ op: 'SUB' });
+      return;
+    }
+    if (peek() && peek().t === '#') {
+      // v3.13.20: length operator #t
+      S.p++;
+      parseUnary();
+      cur.ops.push({ op: 'LEN' });
       return;
     }
     if (peek() && peek().t === 'id' && peek().v === 'not') {
@@ -732,6 +801,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256 end',
       MAKE_FUNCTION: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(ffn) + '[' + V(fx) + ']',
       RETURN: V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 break',
+      MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
+      LEN: V(fst) + '[' + V(fs) + ']=#' + V(fst) + '[' + V(fs) + ']',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
@@ -781,6 +852,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     JMP_IF_FALSE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 if not ' + nrs + ' then ' + npc + '=' + na + '+' + nfu + '*256 end',
     MAKE_FUNCTION: 'local ' + na + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nfnt + '[' + na + ']',
     RETURN: nrv + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 break',
+    MAKE_TABLE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']={}',
+    LEN: nst + '[' + nsp + ']=#' + nst + '[' + nsp + ']',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {
