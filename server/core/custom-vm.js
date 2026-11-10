@@ -460,6 +460,32 @@ function compileVmProgram(source) {
     // The loop body's RETURN ended ITS block, not this one.
     cur.returned = false;
   }
+  // v3.13.23: repeat ... until cond. The body always runs first and the
+  // loop repeats while the condition is false — the exact inverse of a
+  // while loop, so it needs no new opcode: the condition is evaluated
+  // after the body and a single JMP_IF_FALSE jumps back on false. break
+  // binds to the loop's exit label like while/for, and the body block
+  // terminates on 'until' instead of 'end' (Lua's repeat scoping, where
+  // the condition can read body locals, falls out of the flat register
+  // file naturally).
+  function parseRepeat() {
+    S.p++;
+    const bodyLabel = newLabel();
+    const exitLabel = newLabel();
+    cur.labels.set(bodyLabel, cur.ops.length);
+    cur.loopExits.push(exitLabel);
+    parseBlock(['until']);
+    cur.loopExits.pop();
+    if (S.failed) return;
+    expectKw('until');
+    if (S.failed) return;
+    parseAndOr();
+    if (S.failed) return;
+    cur.ops.push({ op: 'JMP_IF_FALSE', label: bodyLabel });
+    cur.labels.set(exitLabel, cur.ops.length);
+    // The loop body's RETURN ended ITS block, not this one.
+    cur.returned = false;
+  }
   // v3.13.22: generic for `for k, v in pairs(t) do ... end`. The iterator
   // triple (func, state, control) is evaluated once into three hidden
   // register slots; FOR_IN steps it each pass, stores the results into the
@@ -662,6 +688,7 @@ function compileVmProgram(source) {
     if (tok.t !== 'id') { S.failed = true; return; }
     if (tok.v === 'if') { parseIf(); return; }
     if (tok.v === 'while') { parseWhile(); return; }
+    if (tok.v === 'repeat') { parseRepeat(); return; }
     if (tok.v === 'for') { parseFor(); return; }
     if (tok.v === 'break') {
       S.p++;

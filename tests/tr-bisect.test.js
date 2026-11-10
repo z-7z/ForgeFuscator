@@ -35,6 +35,7 @@ test('traceResistant randomVM runtime shapes stay green', () => {
     ['p7', 'local t = { q = 7 } for k, v in pairs(t) do print("ok", k, v) end'],
     ['p8', 'local function f(x) return x + 1 end print("ok", f(1))'],
     ['p9', 'local t = { q = 7 } print("ok", #t == 0)'],
+    ['p10', 'local i = 0 repeat i = i + 1 until i >= 3 print("ok", i)'],
   ];
   for (const [id, source] of cases) {
     assert.notEqual(compileVmProgram(source), null, id + ' must enter the VM');
