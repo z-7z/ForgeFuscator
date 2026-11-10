@@ -154,7 +154,7 @@ test('VM compiler supports calls and method calls (v3.13.8)', () => {
   assert.ok(program.ops.some(o => o.op === 'CALL_METHOD'));
   assert.ok(program.ops.some(o => o.op === 'DUP'));
   assert.ok(program.ops.some(o => o.op === 'POP'));
-  assert.deepEqual(program.globals, ['math', 'workspace', 'print']);
+  assert.deepEqual(program.globals, ['math', 'print', 'workspace']);
 });
 
 test('VM calls run in luau, plain and trace-resistant (v3.13.8)', () => {

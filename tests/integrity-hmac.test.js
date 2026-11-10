@@ -58,11 +58,12 @@ test('a patched bootstrap state fails the sealed integrity check', () => {
   // chunk: tampering with the value must abort the run with E70.
   const code = obfuscate('print("ok")', { integrityHmac: true, runtimeStateChain: false, seed: 'ihmac-tamper' });
   // The sealed integrity call is the only site shaped (stateSeed, terminalState,
-  // table.concat(expectedOrder, ","), #expectedOrder, budget): anchor on the
-  // string-array concat with the single-comma separator so unrelated
-  // table.concat calls cannot match. darklua may normalize the string quote
-  // style, so both single and double quotes are accepted (backreference).
-  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3/;
+  // table.concat(expectedOrder, ","), #expectedOrder, chunkBudget): anchor on
+  // the full tail — the concat with the single-comma separator immediately
+  // followed by the length operand and the budget — so unrelated table.concat
+  // calls cannot match. darklua may normalize the string quote style, so both
+  // single and double quotes are accepted (backreference).
+  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3\),#[A-Za-z_][A-Za-z0-9_]*,\d+\)/;
   assert.equal((code.match(pattern) || []).length, 1, 'integrity check call not found exactly once');
   const tampered = code.replace(pattern, (m, a, b) => a + ',' + (Number(b) + 1) + ',table.concat(');
   const result = run(tampered);
