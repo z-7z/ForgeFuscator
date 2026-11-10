@@ -50,11 +50,18 @@ function shuffleAlphabets(seed) {
   return out;
 }
 
+const LUAU_RESERVED = new Set(['and', 'break', 'continue', 'do', 'else', 'elseif', 'end', 'export', 'false', 'for', 'function', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while']);
+
 function randomName() {
   const head = 'abcdefghijklmnopqrstuvwxyz';
   const body = head + '0123456789';
   let name = head[randomInt(head.length)];
   for (let i = 0; i < 3 + randomInt(3); i++) name += body[randomInt(body.length)];
+  // v3.13.13.2: a generated symbol name must never be a LuaU keyword.
+  // Seeded builds are deterministic and never retry, so a collision was
+  // a hard, repeatable build failure (Unexpected identifier). Redrawing
+  // only on collision keeps every other seeded stream unchanged.
+  if (LUAU_RESERVED.has(name)) return randomName();
   return name;
 }
 
