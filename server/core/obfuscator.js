@@ -167,9 +167,15 @@ function obfuscate(source, options) {
     const vmProgram = compileVmProgram(source);
     if (vmProgram !== null) {
       const vmProfile = buildProfile(buildRng);
-      compileSource = emitVmSource(serializeProgram(vmProgram, vmProfile), vmProfile, vmProgram.varCount, !!config.traceResistant, vmProgram.globals, vmProgram.functions);
-      bytecode = compile(compileSource);
-      vmApplied = true;
+      // v3.13.19: jump targets are 16-bit, so a serialized program larger
+      // than the address space falls back to the normal pipeline instead of
+      // producing a corrupted control flow.
+      const vmBytes = serializeProgram(vmProgram, vmProfile);
+      if (vmBytes.length <= 65535) {
+        compileSource = emitVmSource(vmBytes, vmProfile, vmProgram.varCount, !!config.traceResistant, vmProgram.globals, vmProgram.functions);
+        bytecode = compile(compileSource);
+        vmApplied = true;
+      } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: serialized program exceeds the 16-bit jump space');
     } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: source outside the supported VM subset');
   }
   if (config.controlFlow && !hybrid && !vmApplied && controlFlowEligible(source, config.controlFlowPartial)) {

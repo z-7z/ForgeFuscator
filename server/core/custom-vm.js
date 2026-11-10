@@ -76,7 +76,11 @@ function tokenize(source) {
 }
 
 function compileVmProgram(source) {
-  if (typeof source !== 'string' || source.length === 0 || source.length > 2048) return null;
+  // v3.13.19: the supported-subset ceiling is 32KB (was 2048) so real
+  // scripts can enter the VM. Serialization guards still apply: single-byte
+  // operand indexes, single-byte string operands and the 16-bit jump space
+  // (checked by the caller); anything past a guard falls back safely.
+  if (typeof source !== 'string' || source.length === 0 || source.length > 32768) return null;
   const tokens = tokenize(source);
   if (tokens === null) return null;
   // Shared parse state: the token stream and cursor are common to the root
@@ -158,7 +162,7 @@ function compileVmProgram(source) {
     if (S.failed) return;
     expectKw('end');
     if (S.failed) return;
-    if (sub.ops.length === 0 || sub.vars.size > 200 || sub.globals.size > 100) { S.failed = true; return; }
+    if (sub.ops.length === 0 || sub.vars.size > 250 || sub.globals.size > 200) { S.failed = true; return; }
     // Reject closures that capture parent locals: such a name would resolve
     // through the globals table and silently become nil. Falling back to the
     // normal pipeline keeps behavior correct.
@@ -189,8 +193,16 @@ function compileVmProgram(source) {
     if (S.failed) return;
     const tok = peek();
     if (!tok) { S.failed = true; return; }
-    if (tok.t === 'num') { cur.ops.push({ op: 'PUSH_NUMBER', text: tok.v }); S.p++; }
-    else if (tok.t === 'str') { cur.ops.push({ op: 'PUSH_STRING', text: tok.v }); S.p++; }
+    if (tok.t === 'num') {
+      // v3.13.19: length-prefixed operands are one byte; oversized literals
+      // fall back to the normal pipeline instead of failing the build.
+      if (tok.v.length > 255) { S.failed = true; return; }
+      cur.ops.push({ op: 'PUSH_NUMBER', text: tok.v }); S.p++;
+    } else if (tok.t === 'str') {
+      const strBytes = Buffer.byteLength(tok.v, 'utf8');
+      if (strBytes === 0 || strBytes > 255) { S.failed = true; return; }
+      cur.ops.push({ op: 'PUSH_STRING', text: tok.v }); S.p++;
+    }
     else if (tok.t === '(') { S.p++; parseAndOr(); expect(')'); }
     else if (tok.t === 'id') {
       if (tok.v === 'function') { parseFunctionLiteral(); }
@@ -512,7 +524,7 @@ function compileVmProgram(source) {
     cur.ops.push({ op: 'POP' });
   }
   parseBlock([]);
-  if (S.failed || cur.ops.length === 0 || cur.vars.size > 200 || cur.globals.size > 100) return null;
+  if (S.failed || cur.ops.length === 0 || cur.vars.size > 250 || cur.globals.size > 200) return null;
   cur.ops.push({ op: 'HALT' });
   return normalizeProgram(cur);
 }
