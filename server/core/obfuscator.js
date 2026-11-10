@@ -449,7 +449,13 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // edited state or budget) aborts with E70 before the payload runs.
   // Sealed last with its pre-reserved slot; consumed as the final in-order
   // read, right before the terminal envelope takes. Rule 1 untouched.
-  const integrityID = useIntegrityHmac ? seal(compile(`return function(sd,ts,od,cn,bd) if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error("${runtimeError('E70', 'Integrity manifest mismatch')}",0) end end`), 'integrity', integritySlot) : null;
+  // v3.13.21 (E70 fix): the chunk's main function performs the check itself
+  // (local ... = ...), because interpret() returns the loaded chunk function
+  // and the bootstrap calls it exactly once with the five arguments — the
+  // previous `return function(...)...end` wrapper returned the check closure
+  // uninvoked, so a patched bootstrap state silently passed (latent since
+  // v3.13.17, masked by the CI green lie).
+  const integrityID = useIntegrityHmac ? seal(compile(`local sd,ts,od,cn,bd=... if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error("${runtimeError('E70', 'Integrity manifest mismatch')}",0) end`), 'integrity', integritySlot) : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error("' + runtimeError('E63', 'Environment logger detected') + '",0) end end' : '';
     // v3.13 antiLogger: detect sandbox loggers that wrap environment functions.

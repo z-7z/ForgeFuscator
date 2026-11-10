@@ -18,7 +18,9 @@ test('antiLogger emits the guard and normal builds stay without it', () => {
   const guarded = obfuscate('print("ok")', { antiLogger: true });
   const plain = obfuscate('print("ok")', {});
   assert.ok(!/[\r\n]/.test(guarded));
-  assert.ok(guarded.includes('loggerHit'));
+  // darklua renames locals (loggerHit is never literal in output); the
+  // decoy print literal is the stable marker of the antiLogger guard
+  assert.ok(guarded.includes('[session] token:'));
   assert.ok(!plain.includes('loggerHit'));
 });
 

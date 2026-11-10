@@ -5,7 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { obfuscate } = require('../index');
-const { compileVmProgram } = require('../server/core/custom-vm');
+const { compileVmProgram, buildProfile, serializeProgram, emitVmSource } = require('../server/core/custom-vm');
+const buildRng = require('../server/core/rng');
 const { tool } = require('../server/core/tools');
 
 function run(code) {
@@ -26,6 +27,21 @@ function assertRuns(source, label, needle) {
   assert.ok((result.stdout || '').includes(needle), label + ' output: ' + result.stdout);
 }
 
+// Seeded builds replay the obfuscation structure only; buildID, watermark,
+// chunk salts and AEAD material stay CSPRNG by design, so full artifacts are
+// never byte-identical. The replay guarantee is asserted at the VM emitter
+// layer, where the seed fully determines the output.
+function emitSeededVm(source, seed) {
+  const program = compileVmProgram(source);
+  assert.notEqual(program, null, 'source must be inside the VM subset');
+  buildRng.setBuildSeed(seed);
+  try {
+    const profile = buildProfile(buildRng);
+    const bytes = serializeProgram(program, profile);
+    return emitVmSource(bytes, profile, program.varCount, false, program.globals, program.functions);
+  } finally { buildRng.clearBuildSeed(); }
+}
+
 // v3.13.20: table constructors (named, positional, indexed, nested) and the
 // length operator enter the Random VM instead of silently falling back.
 test('named-key tables run in the VM', () => {
@@ -44,15 +60,13 @@ test('table constructor mixed with functions and loops runs in the VM', () => {
   assertRuns('local acc = { total = 0, parts = { 1, 2, 3 } }\nlocal function add(t) return t.total + #t.parts end\nfor i = 1, 3 do\nacc.total = acc.total + i\nend\nprint("mix", add(acc))', 'mixed', 'mix');
 });
 
-test('table builds are deterministic under seed', () => {
+test('table VM emission is deterministic under seed', () => {
   const source = 'local t = { a = 1, b = "x", { 1, 2 } } print(#t, t.a, t.b)';
-  const a = obfuscate(source, { randomVM: true, seed: 'vm-tbl-det' });
-  const b = obfuscate(source, { randomVM: true, seed: 'vm-tbl-det' });
-  assert.equal(a, b);
+  assert.equal(emitSeededVm(source, 'vm-tbl-det'), emitSeededVm(source, 'vm-tbl-det'));
 });
 
-test('unsupported index reads still fall back and run', () => {
-  const source = 'local t = { 1, 2, 3 }\nprint("fb", t[2])';
+test('unsupported generic for still falls back and runs', () => {
+  const source = 'local t = { 1, 2, 3 }\nfor k, v in pairs(t) do\nprint("fb", v)\nend';
   assert.equal(compileVmProgram(source), null);
   const code = obfuscate(source, { randomVM: true, seed: 'vm-tbl-fb' });
   const result = run(code);

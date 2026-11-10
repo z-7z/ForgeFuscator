@@ -107,7 +107,7 @@ function compileVmProgram(source) {
     varCount: ctx.vars.size,
     globals: Array.from(ctx.globals.keys()),
     labels: ctx.labels,
-    functions: ctx.functions.map((f) => ({ params: f.params, program: normalizeProgram(f.program) })),
+    functions: ctx.functions.map((f) => ({ params: f.params, captures: f.captures || [], program: normalizeProgram(f.program) })),
   });
   let cur = makeCtx(false);
   const peek = () => tokens[S.p];
@@ -133,7 +133,7 @@ function compileVmProgram(source) {
   // compiled to its own instruction stream; the emitted source later wraps
   // it in a real closure running a nested interpreter, so VM functions are
   // indistinguishable from host functions on the value stack.
-  function parseFunctionLiteral() {
+  function parseFunctionLiteral(selfName) {
     if (S.failed) return;
     S.p++; // 'function'
     expect('(');
@@ -168,12 +168,19 @@ function compileVmProgram(source) {
     if (sub.ops.length === 0 || sub.vars.size > 250 || sub.globals.size > 200) { S.failed = true; return; }
     // Reject closures that capture parent locals: such a name would resolve
     // through the globals table and silently become nil. Falling back to the
-    // normal pipeline keeps behavior correct.
+    // normal pipeline keeps behavior correct. The single supported exception
+    // is self-recursion: a `local function f()` body referencing its own
+    // name is mapped to the parent register slot that receives the closure
+    // right after MAKE_FUNCTION, so recursion works instead of failing.
+    const captures = [];
     for (const g of sub.globals.keys()) {
-      if (saved.vars.has(g)) { S.failed = true; return; }
+      if (saved.vars.has(g)) {
+        if (selfName !== undefined && g === selfName) captures.push({ name: g, idx: saved.vars.get(g) });
+        else { S.failed = true; return; }
+      }
     }
     sub.ops.push({ op: 'HALT' });
-    saved.functions.push({ params: params.length, program: sub });
+    saved.functions.push({ params: params.length, captures, program: sub });
     saved.ops.push({ op: 'MAKE_FUNCTION', fnIndex: saved.functions.length - 1 });
   }
   // v3.13.8: '(' expr (',' expr)* ')' — up to 32 arguments per call.
@@ -291,6 +298,15 @@ function compileVmProgram(source) {
         const count = parseArgs();
         if (S.failed) return;
         cur.ops.push({ op: 'CALL_METHOD', count });
+      } else if (peek().t === '[') {
+        // v3.13.21: computed index read t[k]. GET_PROP consumes the key and
+        // replaces the object slot with the indexed value (no DUP needed),
+        // so chains like m[1][1].tag and cfg.list[2]:Connect() work inline.
+        S.p++;
+        parseAndOr();
+        expect(']');
+        if (S.failed) return;
+        cur.ops.push({ op: 'GET_PROP' });
       } else if (peek().t === '(') {
         const count = parseArgs();
         if (S.failed) return;
@@ -373,12 +389,18 @@ function compileVmProgram(source) {
     while (!S.failed && S.p < tokens.length) {
       const t = peek();
       if (t && t.t === 'id' && terminators.includes(t.v)) return;
+      // v3.13.21: RETURN-last is enforced per block. The flag must not leak
+      // out of a finished nested block, otherwise `if c then return end
+      // more_statements` fails to compile (latent bug unmasked by the CI
+      // pipefail fix).
+      cur.returned = false;
       parseStatement();
       if (S.failed) return;
-      // A RETURN must be the last statement of its block, like Lua.
+      // A RETURN must be the last statement of its block, like Lua. The end
+      // of the chunk (EOF) counts as a valid terminator for the top level.
       if (cur.returned) {
         const t2 = peek();
-        if (!t2 || t2.t !== 'id' || !terminators.includes(t2.v)) S.failed = true;
+        if (t2 && (t2.t !== 'id' || !terminators.includes(t2.v))) S.failed = true;
         return;
       }
     }
@@ -391,6 +413,12 @@ function compileVmProgram(source) {
       if (S.failed) return;
       const falseLabel = newLabel();
       cur.ops.push({ op: 'JMP_IF_FALSE', label: falseLabel });
+      // v3.13.21: the 'then' separator was never consumed (latent bug
+      // unmasked by the honest CI): every if statement failed to compile,
+      // so any script with control flow silently fell back to the plain
+      // pipeline.
+      expectKw('then');
+      if (S.failed) return;
       parseBlock(['elseif', 'else', 'end']);
       if (S.failed) return;
       const exitLabel = newLabel();
@@ -407,6 +435,8 @@ function compileVmProgram(source) {
       expectKw('end');
       if (S.failed) return;
       for (const el of exitLabels) cur.labels.set(el, cur.ops.length);
+      // The nested block's RETURN ended ITS block, not this one.
+      cur.returned = false;
       return;
     }
   }
@@ -427,16 +457,18 @@ function compileVmProgram(source) {
     cur.ops.push({ op: 'JMP', label: condLabel });
     cur.labels.set(exitLabel, cur.ops.length);
     expectKw('end');
+    // The loop body's RETURN ended ITS block, not this one.
+    cur.returned = false;
   }
   function parseFor() {
     S.p++;
     const nameTok = peek();
     if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
     S.p++;
-    expectKw('=');
+    expect('=');
     if (S.failed) return;
     parseAndOr();
-    expectKw(',');
+    expect(',');
     if (S.failed) return;
     parseAndOr();
     if (S.failed) return;
@@ -484,6 +516,66 @@ function compileVmProgram(source) {
     cur.ops.push({ op: 'JMP', label: condLabel });
     cur.labels.set(exitLabel, cur.ops.length);
     expectKw('end');
+    // The loop body's RETURN ended ITS block, not this one.
+    cur.returned = false;
+  }
+  // v3.13.21: statement-level lookahead for indexed assignments. Walks a
+  // prefix-access chain (mixed '.' / '[' with balanced brackets) and only
+  // claims the statement when the chain contains an index and terminates at
+  // '='; pure '.' chains keep the existing handler below, and anything
+  // else (call statements, expression reads) falls through to parsePrimary.
+  function isIndexAssignAhead() {
+    let q = S.p + 1;
+    let hasIndex = false;
+    for (;;) {
+      const a = tokens[q];
+      if (a && a.t === '.' && tokens[q + 1] && tokens[q + 1].t === 'id') { q += 2; continue; }
+      if (a && a.t === '[') {
+        hasIndex = true;
+        let depth = 0;
+        while (tokens[q]) {
+          if (tokens[q].t === '[') { depth++; q++; continue; }
+          if (tokens[q].t === ']') { depth--; q++; if (depth === 0) break; continue; }
+          q++;
+        }
+        if (depth !== 0) return false;
+        continue;
+      }
+      return !!(a && a.t === '=' && hasIndex);
+    }
+  }
+  // v3.13.21: t[k] = v and mixed chains (t.a[k] = v, m[1][1].tag = v).
+  // Every non-final accessor resolves through GET_PROP; the final object
+  // and key stay on the stack and SET_PROP pops obj/key/value in Lua's
+  // __newindex order. Keywords can never be assignment roots.
+  function parseIndexAssign(rootName) {
+    if (KEYWORDS.has(rootName)) { S.failed = true; return; }
+    if (cur.vars.has(rootName)) cur.ops.push({ op: 'LOAD_VAR', idx: cur.vars.get(rootName) });
+    else cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex(rootName) });
+    S.p++;
+    for (;;) {
+      const t = peek();
+      if (!t) { S.failed = true; return; }
+      if (t.t === '.') {
+        const nameTok = tokens[S.p + 1];
+        if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
+        cur.ops.push({ op: 'PUSH_STRING', text: nameTok.v });
+        S.p += 2;
+      } else if (t.t === '[') {
+        S.p++;
+        parseAndOr();
+        expect(']');
+        if (S.failed) return;
+      } else { S.failed = true; return; }
+      const nxt = peek();
+      if (nxt && (nxt.t === '.' || nxt.t === '[')) { cur.ops.push({ op: 'GET_PROP' }); continue; }
+      expect('=');
+      if (S.failed) return;
+      parseAndOr();
+      if (S.failed) return;
+      cur.ops.push({ op: 'SET_PROP' });
+      return;
+    }
   }
   function parseStatement() {
     if (S.failed) return;
@@ -502,10 +594,12 @@ function compileVmProgram(source) {
       return;
     }
     if (tok.v === 'return') {
-      if (!cur.isFunction) { S.failed = true; return; }
+      // v3.13.21: top-level early-exit `return` is legal in a Luau chunk and
+      // very common in real scripts (`if not ok then return end`). The VM
+      // chunk now returns the value like a function does.
       S.p++;
       const t = peek();
-      if (t && t.t === 'id' && ['end', 'elseif', 'else'].includes(t.v)) {
+      if (!t || (t.t === 'id' && ['end', 'elseif', 'else'].includes(t.v))) {
         cur.ops.push({ op: 'PUSH_NIL' });
       } else {
         parseAndOr();
@@ -520,8 +614,11 @@ function compileVmProgram(source) {
       if (t1 && t1.t === 'id' && t1.v === 'function') {
         const nameTok = tokens[S.p + 2];
         if (!nameTok || nameTok.t !== 'id' || KEYWORDS.has(nameTok.v)) { S.failed = true; return; }
-        S.p += 3;
-        parseFunctionLiteral();
+        S.p += 2;
+        // Pre-register the function name so a self-recursive body resolves
+        // to this register slot instead of the globals table (v3.13.21).
+        newVar(nameTok.v);
+        parseFunctionLiteral(nameTok.v);
         if (S.failed) return;
         store(nameTok.v);
         return;
@@ -536,13 +633,20 @@ function compileVmProgram(source) {
       return;
     }
     if (tok.v === 'print') {
+      // v3.13.21: print(a, b, ...) is a plain call to the global print —
+      // identical semantics to Lua (one line, tab-separated, all arguments
+      // evaluated before the call). This lifts the old single-argument
+      // limit that silently excluded most real scripts from the VM.
       S.p++;
-      expect('(');
+      cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex('print') });
+      const count = parseArgs();
       if (S.failed) return;
-      parseAndOr();
-      expect(')');
-      if (S.failed) return;
-      cur.ops.push({ op: 'PRINT' });
+      cur.ops.push({ op: 'CALL', count });
+      cur.ops.push({ op: 'POP' });
+      return;
+    }
+    if (tokens[S.p + 1] && (tokens[S.p + 1].t === '[' || tokens[S.p + 1].t === '.') && isIndexAssignAhead()) {
+      parseIndexAssign(tok.v);
       return;
     }
     if (tokens[S.p + 1] && tokens[S.p + 1].t === '.') {
@@ -637,7 +741,11 @@ function buildProfile(rand) {
 }
 
 function instrSize(instr) {
-  if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') return 1 + Buffer.from(instr.text, 'utf8').length;
+  // v3.13.21: PUSH operands are opcode + 1 length byte + data — the length
+  // byte was missing from this size, so every jump offset after the first
+  // PUSH pointed mid-instruction (E91, latent since v3.13.9 behind the CI
+  // green lie).
+  if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') return 2 + Buffer.from(instr.text, 'utf8').length;
   if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') return 3;
   if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'MAKE_FUNCTION') return 2;
   return 1;
@@ -698,7 +806,7 @@ function freshNames(count) {
 // returns through the RETURN opcode instead of falling off the end.
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
-  const names = freshNames((traceResistant ? 37 : 25) + defs.length);
+  const names = freshNames((traceResistant ? 38 : 25) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
@@ -718,15 +826,22 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (let i = 0; i + 1 < bounds.length; i++) realPieces.push(bytecode.subarray(bounds[i], bounds[i + 1]));
   const decoyPieces = [];
   for (let i = 0, n = 1 + rng.randomInt(0, 3); i < n; i++) decoyPieces.push(rng.randomBytes(16 + rng.randomInt(0, 112)));
-  const entries = realPieces.map((p) => ({ p, real: true })).concat(decoyPieces.map((p) => ({ p, real: false })));
+  // v3.13.21: the concat order must follow the ORIGINAL piece order, not the
+  // shuffled table order. Each real piece is tagged with its index and its
+  // slot is read back per index after the shuffle. The previous code listed
+  // slots in shuffled iteration order, which probabilistically reordered
+  // the bytecode (E91: invalid VM instruction on randomVM builds — hidden
+  // until the CI pipefail fix made test failures visible).
+  const entries = realPieces.map((p, idx) => ({ p, real: true, idx })).concat(decoyPieces.map((p) => ({ p, real: false })));
   for (let i = entries.length - 1; i > 0; i--) {
     const j = rng.randomInt(0, i + 1);
     const t = entries[i];
     entries[i] = entries[j];
     entries[j] = t;
   }
-  const realSlots = [];
-  entries.forEach((e, i) => { if (e.real) realSlots.push(i + 1); });
+  const slotOfPiece = new Map();
+  entries.forEach((e, i) => { if (e.real) slotOfPiece.set(e.idx, i + 1); });
+  const realSlots = realPieces.map((_, idx) => slotOfPiece.get(idx));
   const npz = names[(traceResistant ? 35 : 23) + defs.length];
   const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + escLit(e.p)).join(',') + '} ';
   const literal = 'table.concat({' + realSlots.map((slot) => npz + '[' + slot + ']').join(',') + '})';
@@ -760,7 +875,14 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // are therefore ordinary host values: they can be passed as arguments,
   // stored in tables and called from CALL/CALL_METHOD.
   const factories = defs.map((fd, i) => {
-    const sub = emitVmSource(serializeProgram(fd.program, profile), profile, fd.program.varCount, traceResistant, fd.program.globals, fd.program.functions, { paramCount: fd.params });
+    // A self-recursive function body resolves its own name through the
+    // parent register file slot that receives the closure right after
+    // MAKE_FUNCTION (see parseFunctionLiteral); every other global keeps
+    // its literal name. Both are emitted as table-value expressions.
+    const caps = new Map((fd.captures || []).map((c) => [c.name, c.idx]));
+    const regAccess = (idx) => (traceResistant ? names[0] + '.' + names[18] + '[' + idx + ']' : names[5] + '[' + idx + ']');
+    const globalExprs = (fd.program.globals || []).map((g) => (caps.has(g) ? regAccess(caps.get(g)) : g));
+    const sub = emitVmSource(serializeProgram(fd.program, profile), profile, fd.program.varCount, traceResistant, globalExprs, fd.program.functions, { paramCount: fd.params });
     return 'local function ' + names[(traceResistant ? 35 : 23) + i] + '(...) ' + sub + ' end ';
   });
   const factoryTable = defs.length === 0 ? '' : (traceResistant ? '' : 'local ' + nfnt + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[(23) + i]).join(',') + '} ');
@@ -769,6 +891,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const fb = names[13], fm = names[14], fp = names[15], fst = names[16], fs = names[17], fv = names[18], fn = names[19], ft = names[20], fk = names[21], fx = names[22], fy = names[23], fo = names[24], fe = names[25], fz = names[26];
     const fa = names[27], nfc = names[28], nfr = names[29], nfo = names[30];
     const frv = names[31], ffn = names[32], fap = names[33], fak = names[34];
+    // v3.13.21: Luau for-loop counters must be plain local names — a dotted
+    // `for nv.x=1,n do` is a syntax error ("Expected 'in'"). The jump-mask
+    // resync below therefore uses a dedicated bare scratch local.
+    const fsc = names[37];
     const V = (f) => nv + '.' + f;
     const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
@@ -797,9 +923,9 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       PUSH_TRUE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=true',
       PUSH_FALSE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=false',
       PUSH_NIL: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=nil',
-      JMP: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256',
-      JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256 end',
-      MAKE_FUNCTION: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(ffn) + '[' + V(fx) + ']',
+      JMP: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end',
+      JMP_IF_FALSE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 if not ' + V(nfr) + ' then ' + V(fp) + '=' + V(fa) + '+' + V(nfc) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end end',
+      MAKE_FUNCTION: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(ffn) + '[' + V(fx) + '+1]',
       RETURN: V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 break',
       MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
       LEN: V(fst) + '[' + V(fs) + ']=#' + V(fst) + '[' + V(fs) + ']',
@@ -817,10 +943,14 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     for (const decoy of profile.decoys) {
       chain += ' elseif ' + V(fo) + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
     }
-    chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + V(frv) : ' return nil');
-    const stateExtra = (defs.length ? ',' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '}' : '') + (funcOpts ? ',' + frv + '=nil' : '');
+    chain += ' else error("E91: invalid VM instruction",0) end end return ' + V(frv);
+    // v3.13.21: the state table is declared before the factories so a
+    // self-recursive factory can read its closure from the register file
+    // (nv.fv); the factory table is then assigned onto the state table.
+    const stateExtra = ',' + frv + '=nil';
     const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
-    return factories.join('') + scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    const fnTable = defs.length ? nv + '.' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '} ' : '';
+    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
     PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
@@ -848,9 +978,9 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     PUSH_TRUE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=true',
     PUSH_FALSE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=false',
     PUSH_NIL: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=nil',
-    JMP: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() ' + npc + '=' + na + '+' + nfu + '*256',
-    JMP_IF_FALSE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 if not ' + nrs + ' then ' + npc + '=' + na + '+' + nfu + '*256 end',
-    MAKE_FUNCTION: 'local ' + na + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nfnt + '[' + na + ']',
+    JMP: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() ' + npc + '=' + na + '+' + nfu + '*256+1 ' + nm + '=' + maskInit + ' for ' + nlen + '=1,' + npc + '-1 do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 end',
+    JMP_IF_FALSE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 if not ' + nrs + ' then ' + npc + '=' + na + '+' + nfu + '*256+1 ' + nm + '=' + maskInit + ' for ' + nlen + '=1,' + npc + '-1 do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 end end',
+    MAKE_FUNCTION: 'local ' + na + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nfnt + '[' + na + '+1]',
     RETURN: nrv + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 break',
     MAKE_TABLE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']={}',
     LEN: nst + '[' + nsp + ']=#' + nst + '[' + nsp + ']',
@@ -868,9 +998,12 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (const decoy of profile.decoys) {
     chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
   }
-  chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + nrv : ' return nil');
+  chain += ' else error("E91: invalid VM instruction",0) end end return ' + nrv;
   const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
-  return factories.join('') + factoryTable + scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + maskInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') ' + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  // v3.13.21: locals are declared before the factories (and the factory
+  // table) so a self-recursive factory can read its closure from the
+  // register file slot instead of a not-yet-declared upvalue.
+  return scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + maskInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };

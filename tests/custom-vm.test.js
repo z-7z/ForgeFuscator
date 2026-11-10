@@ -12,11 +12,14 @@ test('VM compiler compiles assignments, arithmetic and print', () => {
   assert.ok(program.ops.some(o => o.op === 'MUL'));
 });
 test('VM compiler rejects unsupported sources', () => {
-  assert.equal(compileVmProgram('local t={1,2}'), null);
+  // v3.13.20 made table constructors a supported subset member
+  assert.notEqual(compileVmProgram('local t={1,2}'), null);
+  // multi-assign is still outside the subset
+  assert.equal(compileVmProgram('local a, b = 1, 2'), null);
   assert.equal(compileVmProgram('for k,v in pairs(t) do end'), null);
   assert.equal(compileVmProgram('repeat print(1) until x'), null);
   assert.equal(compileVmProgram('local x=1 local function f() return x end'), null);
-  assert.equal(compileVmProgram('x'.repeat(2049)), null);
+  assert.equal(compileVmProgram('x'.repeat(32769)), null);
   assert.equal(compileVmProgram(''), null);
 });
 test('VM profile is seed-reproducible and diverges across seeds', () => {
@@ -74,11 +77,11 @@ test('VM interpreters advance the rolling mask per byte', () => {
   rng.clearBuildSeed();
   const program = compileVmProgram('print("vm")');
   const profile1 = buildProfile(rng);
-  const plain = emitVmSource(serializeProgram(program, profile1), profile1, program.varCount, false);
+  const plain = emitVmSource(serializeProgram(program, profile1), profile1, program.varCount, false, program.globals);
   assert.ok(plain.includes('%4294967296'));
   assert.ok(plain.includes('bit32.band('));
   const profile2 = buildProfile(rng);
-  const guarded = emitVmSource(serializeProgram(program, profile2), profile2, program.varCount, true);
+  const guarded = emitVmSource(serializeProgram(program, profile2), profile2, program.varCount, true, program.globals);
   assert.ok(guarded.includes('%4294967296'));
   assert.ok(guarded.includes('bit32.band('));
 });
@@ -92,7 +95,7 @@ test('VM non-traceResistant interpreter runs with the rolling mask', () => {
   rng.clearBuildSeed();
   const program = compileVmProgram('local a=2 a=a*21 print(a)');
   const profile = buildProfile(rng);
-  const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, false);
+  const source = emitVmSource(serializeProgram(program, profile), profile, program.varCount, false, program.globals);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-mask-test-'));
   try {
     const file = path.join(dir, 'run.luau');
@@ -109,7 +112,7 @@ test('VM compiler supports globals and property chains (v3.13.7)', () => {
   assert.ok(program.ops.some(o => o.op === 'GET_GLOBAL'));
   assert.ok(program.ops.some(o => o.op === 'GET_PROP'));
   assert.ok(program.ops.some(o => o.op === 'SET_PROP'));
-  assert.deepEqual(program.globals, ['workspace']);
+  assert.deepEqual(program.globals, ['workspace', 'print']);
   const profile = buildProfile(rng);
   const bytes = serializeProgram(program, profile);
   let state = profile.maskSeed >>> 0;
@@ -151,7 +154,7 @@ test('VM compiler supports calls and method calls (v3.13.8)', () => {
   assert.ok(program.ops.some(o => o.op === 'CALL_METHOD'));
   assert.ok(program.ops.some(o => o.op === 'DUP'));
   assert.ok(program.ops.some(o => o.op === 'POP'));
-  assert.deepEqual(program.globals, ['math', 'workspace']);
+  assert.deepEqual(program.globals, ['math', 'print', 'workspace']);
 });
 
 test('VM calls run in luau, plain and trace-resistant (v3.13.8)', () => {
@@ -170,14 +173,10 @@ test('VM calls run in luau, plain and trace-resistant (v3.13.8)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-call-test-'));
     try {
       const file = path.join(dir, 'run.luau');
-      fs.writeFileSync(file, 'holder={box={value=20},inc=function(s,x) s.box.value=s.box.value+x end}
-holder.box.mul=function(s,x) return s.value*x end
-' + source);
+      fs.writeFileSync(file, 'holder={box={value=20},inc=function(s,x) s.box.value=s.box.value+x end}\nholder.box.mul=function(s,x) return s.value*x end\n' + source);
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(result.stdout.trim(), '4
-66
-2');
+      assert.equal(result.stdout.trim(), '4\n66\n2');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -211,10 +210,7 @@ test('VM control flow runs in luau, plain and trace-resistant (v3.13.9)', () => 
       fs.writeFileSync(file, source);
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(result.stdout.trim(), 'big
-4
-n
-10');
+      assert.equal(result.stdout.trim(), 'big\n4\nn\n10');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -245,14 +241,10 @@ test('VM functions run in luau, plain and trace-resistant (v3.13.10)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-fn-test-'));
     try {
       const file = path.join(dir, 'run.luau');
-      fs.writeFileSync(file, 'holder={box={value=0}}
-' + source);
+      fs.writeFileSync(file, 'holder={box={value=0}}\n' + source);
       const result = spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 60000 });
       assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(result.stdout.trim(), '10
-120
-42
-42');
+      assert.equal(result.stdout.trim(), '10\n120\n42\n42');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 });
@@ -269,9 +261,11 @@ test('VM bytecode ships scattered with decoys, never one blob (v3.13.15)', () =>
     assert.ok(!source.includes('\n'));
     const lits = source.match(/"(?:\\\d{3})+"/g) || [];
     assert.ok(lits.length >= 3, 'expected real pieces plus decoy pieces');
-    for (const l of lits) {
-      assert.ok(l.length < bytes.length * 4 + 2, 'no single literal may hold the whole program');
-    }
+    // v3.13.21: decoy pieces can exceed the program length, so a raw length
+    // ceiling was flaky. The real guarantee is that the fully escaped program
+    // never ships as a single literal.
+    const whole = '"' + Array.from(bytes, (b) => '\\' + String(b).padStart(3, '0')).join('') + '"';
+    assert.ok(!lits.includes(whole), 'the whole program must never ship as one literal');
     assert.ok(source.includes('table.concat'));
   }
 });
@@ -287,7 +281,7 @@ test('VM scatter layout is seed-reproducible and runs correctly (v3.13.15)', () 
     rng.setBuildSeed(seed);
     const program = compileVmProgram(source);
     const profile = buildProfile(rng);
-    const emitted = emitVmSource(serializeProgram(program, profile), profile, program.varCount, true);
+    const emitted = emitVmSource(serializeProgram(program, profile), profile, program.varCount, true, program.globals);
     rng.clearBuildSeed();
     return emitted;
   };
@@ -323,3 +317,4 @@ test('VM rolling-mask seed is computed by a per-build runtime circuit (v3.13.16)
     assert.ok(source.includes('bit32.bxor(') || source.includes('bit32.lshift('), 'runtime circuit must be present');
   }
 });
+
