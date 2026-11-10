@@ -42,11 +42,23 @@ test('robloxMode overrides hidden VM, hybrid and sensitive region requests', () 
 test('compact output is smaller than regular output and still executes', () => {
   const source = 'local names={"a","b","c"}local total=0;for i,n in names do total+=i+#n end;print(total)';
   const expected = run(source).stdout;
-  const regular = obfuscate(source, { seed: 'compact-size' });
-  const compact = obfuscate(source, { seed: 'compact-size', compact: true });
-  const regularBytes = Buffer.byteLength(regular);
-  const compactBytes = Buffer.byteLength(compact);
-  assert.ok(compactBytes < regularBytes, 'compact output (' + compactBytes + ' bytes) should be smaller than regular output (' + regularBytes + ' bytes)');
+  // v3.13.22.1: encryption material (keys, nonces, tags, per-build key
+  // circuit) is CSPRNG by design, so a single build's artifact length
+  // jitters by a few hundred bytes. On a small source both builds sit near
+  // the same fixed overhead and a single-pair comparison can flip between
+  // two runs of identical code (observed between two CI runs of the same
+  // commit). Averaging across three seeds keeps the structural claim —
+  // compact emits fewer chunk slots than the regular chunkTarget — while
+  // absorbing the CSPRNG jitter deterministically.
+  let regularTotal = 0;
+  let compactTotal = 0;
+  let compact = null;
+  for (const seed of ['compact-size', 'compact-size-b', 'compact-size-c']) {
+    regularTotal += Buffer.byteLength(obfuscate(source, { seed }));
+    compact = obfuscate(source, { seed, compact: true });
+    compactTotal += Buffer.byteLength(compact);
+  }
+  assert.ok(compactTotal < regularTotal, 'compact output (' + compactTotal + ' bytes across 3 seeds) should be smaller than regular output (' + regularTotal + ' bytes)');
   const result = run(compact);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, expected);
