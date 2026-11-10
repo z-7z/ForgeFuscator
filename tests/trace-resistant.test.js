@@ -17,6 +17,15 @@ function runLuau(code) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// Chunk data strings are random bytes, so any short marker (like ".cr") can
+// appear inside them by coincidence. Assertions therefore run on the
+// artifact with every string literal stripped away.
+function stripStrings(code) {
+  return code
+    .replace(/\[(=*)\[[\s\S]*?\]\1\]/g, '""')
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+}
+
 test('traceResistant is off by default and included in the max level', () => {
   assert.equal(defaults.traceResistant, false);
   assert.equal(normalizeOptions({}).traceResistant, false);
@@ -24,14 +33,14 @@ test('traceResistant is off by default and included in the max level', () => {
 });
 
 test('traceResistant moves runtime state into tables', () => {
-  const guarded = obfuscate('print("ok")', { traceResistant: true });
-  const plain = obfuscate('print("ok")', {});
+  const guarded = stripStrings(obfuscate('print("ok")', { traceResistant: true }));
+  const plain = stripStrings(obfuscate('print("ok")', {}));
   // darklua renames locals (box, s) but table field names survive, so the
   // trace-resistant state machine keeps its .cr counter field while the
   // plain build stores the read counter in a bare local instead.
-  assert.ok(guarded.includes('.cr'), 'guarded build must keep the counter field');
-  assert.ok(guarded.includes('cr=0'), 'counter field must initialize to zero');
-  assert.ok(!plain.includes('.cr'), 'plain build must not use a cr field');
+  assert.ok(/\.cr\b/.test(guarded), 'guarded build must keep the counter field');
+  assert.ok(/[{,]cr=0\b/.test(guarded), 'counter field must initialize to zero');
+  assert.ok(!/\.cr\b/.test(plain), 'plain build must not use a cr field');
 });
 
 test('traceResistant artifacts run correctly on a clean host', () => {

@@ -5,7 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { obfuscate } = require('../index');
-const { compileVmProgram } = require('../server/core/custom-vm');
+const { compileVmProgram, buildProfile, serializeProgram, emitVmSource } = require('../server/core/custom-vm');
+const buildRng = require('../server/core/rng');
 const { tool } = require('../server/core/tools');
 
 function run(code) {
@@ -24,6 +25,21 @@ function assertRuns(source, label, needle) {
   const result = run(code);
   assert.equal(result.status, 0, label + '\n' + (result.stderr || result.stdout || '').slice(0, 800));
   assert.ok((result.stdout || '').includes(needle), label + ' output: ' + result.stdout);
+}
+
+// Seeded builds replay the obfuscation structure only; buildID, watermark,
+// chunk salts and AEAD material stay CSPRNG by design, so full artifacts are
+// never byte-identical. The replay guarantee is asserted at the VM emitter
+// layer, where the seed fully determines the output.
+function emitSeededVm(source, seed) {
+  const program = compileVmProgram(source);
+  assert.notEqual(program, null, 'source must be inside the VM subset');
+  buildRng.setBuildSeed(seed);
+  try {
+    const profile = buildProfile(buildRng);
+    const bytes = serializeProgram(program, profile);
+    return emitVmSource(bytes, profile, program.varCount, false, program.globals, program.functions);
+  } finally { buildRng.clearBuildSeed(); }
 }
 
 // v3.13.21: index reads t[k], index assignments t[k] = v (including mixed
@@ -52,11 +68,9 @@ test('multi-argument print runs in the VM', () => {
   assertRuns('local a = 1\nlocal b = "two"\nprint("values", a, b, a + 2)', 'multi print', 'values');
 });
 
-test('index builds are deterministic under seed', () => {
+test('index VM emission is deterministic under seed', () => {
   const source = 'local t = { 1, 2 } t[1] = t[2] + 5 print(t[1])';
-  const a = obfuscate(source, { randomVM: true, seed: 'vm-idx-det' });
-  const b = obfuscate(source, { randomVM: true, seed: 'vm-idx-det' });
-  assert.equal(a, b);
+  assert.equal(emitSeededVm(source, 'vm-idx-det'), emitSeededVm(source, 'vm-idx-det'));
 });
 
 test('generic for still falls back and runs', () => {

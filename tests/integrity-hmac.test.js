@@ -65,10 +65,18 @@ test('a patched bootstrap state fails the sealed integrity check', () => {
   // chunkBudget local both surface as identifiers, never digits) and may
   // normalize the string quote style, so both single and double quotes are
   // accepted (backreference).
-  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3\),#[A-Za-z_][A-Za-z0-9_]*,[A-Za-z_][A-Za-z0-9_]*\)/;
-  assert.equal((code.match(pattern) || []).length, 1, 'integrity check call not found exactly once');
-  const tampered = code.replace(pattern, (m, a, b) => a + ',' + (Number(b) + 1) + ',table.concat(');
-  const result = run(tampered);
-  assert.notEqual(result.status, 0);
-  assert.ok((result.stderr || '').includes('E70'), result.stderr || result.stdout);
+  const pattern = /(\d+),(\d+),table\.concat\([A-Za-z_][A-Za-z0-9_]*,(['"]),\3\),#[A-Za-z_][A-Za-z0-9_]*,[A-Za-z_][A-Za-z0-9_]*\)/g;
+  const matches = [...code.matchAll(pattern)];
+  assert.ok(matches.length >= 1, 'integrity check call not found');
+  // Random chunk data can coincidentally contain the same shape, so tamper
+  // each candidate site (terminal state + 1) until one aborts with E70 —
+  // only the real sealed integrity check reacts that way; corrupting string
+  // data instead fails earlier with E53.
+  let sawE70 = false;
+  for (const m of matches) {
+    const tampered = code.slice(0, m.index) + m[0].replace(/^(\d+),(\d+)/, (all, a, b) => a + ',' + (Number(b) + 1)) + code.slice(m.index + m[0].length);
+    const result = run(tampered);
+    if ((result.stderr || '').includes('E70')) { sawE70 = true; break; }
+  }
+  assert.ok(sawE70, 'no tampered candidate site aborted with E70');
 });
