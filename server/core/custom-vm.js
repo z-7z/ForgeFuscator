@@ -595,13 +595,38 @@ function freshNames(count) {
 // returns through the RETURN opcode instead of falling off the end.
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
-  const names = freshNames((traceResistant ? 35 : 23) + defs.length);
+  const names = freshNames((traceResistant ? 36 : 24) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
   const nk = names[10], nx = names[11], ny = names[12], ne = names[13], nz = names[14];
   const na = names[15], nfu = names[16], nrs = names[17], nob = names[18];
   const nrv = names[19], nfnt = names[20], nap = names[21], nak = names[22];
-  const literal = '"' + Array.from(bytecode, b => '\\' + String(b).padStart(3, '0')).join('') + '"';
+  // v3.13.15 (bytecode scatter): the program never ships as one contiguous
+  // escaped blob. It is cut into random pieces, decoy pieces of plausible
+  // length are mixed in, and everything is stored in a shuffled index table;
+  // the interpreter rebuilds the real string through table.concat at runtime.
+  // A dumper must resolve the index chain instead of reading one literal.
+  const escLit = (buf) => '"' + Array.from(buf, (b) => '\\' + String(b).padStart(3, '0')).join('') + '"';
+  const pieceTarget = 2 + rng.randomInt(0, 3);
+  const cuts = new Set();
+  while (cuts.size < pieceTarget - 1 && cuts.size < bytecode.length - 1) cuts.add(1 + rng.randomInt(0, Math.max(0, bytecode.length - 2)));
+  const bounds = [0, ...Array.from(cuts).sort((a, b) => a - b), bytecode.length];
+  const realPieces = [];
+  for (let i = 0; i + 1 < bounds.length; i++) realPieces.push(bytecode.subarray(bounds[i], bounds[i + 1]));
+  const decoyPieces = [];
+  for (let i = 0, n = 1 + rng.randomInt(0, 3); i < n; i++) decoyPieces.push(rng.randomBytes(16 + rng.randomInt(0, 112)));
+  const entries = realPieces.map((p) => ({ p, real: true })).concat(decoyPieces.map((p) => ({ p, real: false })));
+  for (let i = entries.length - 1; i > 0; i--) {
+    const j = rng.randomInt(0, i + 1);
+    const t = entries[i];
+    entries[i] = entries[j];
+    entries[j] = t;
+  }
+  const realSlots = [];
+  entries.forEach((e, i) => { if (e.real) realSlots.push(i + 1); });
+  const npz = names[(traceResistant ? 35 : 23) + defs.length];
+  const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + escLit(e.p)).join(',') + '} ';
+  const literal = 'table.concat({' + realSlots.map((slot) => npz + '[' + slot + ']').join(',') + '})';
   const dispatch = OPS.slice();
   for (let i = dispatch.length - 1; i > 0; i--) {
     const j = rng.randomInt(0, i + 1);
@@ -672,7 +697,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + V(frv) : ' return nil');
     const stateExtra = (defs.length ? ',' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '}' : '') + (funcOpts ? ',' + frv + '=nil' : '');
     const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
-    return factories.join('') + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    return factories.join('') + scatterTable + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + profile.maskSeed + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
   }
   const bodies = {
     PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
@@ -720,7 +745,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   }
   chain += ' else error("E91: invalid VM instruction",0) end end' + (funcOpts ? ' return ' + nrv : ' return nil');
   const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
-  return factories.join('') + factoryTable + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') ' + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  return factories.join('') + factoryTable + scatterTable + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + profile.maskSeed + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') ' + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
