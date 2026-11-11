@@ -900,7 +900,15 @@ function instrSize(instr) {
   return 1;
 }
 
-function serializeProgram(program, profile) {
+function serializeProgram(program, profile, opRot = 0, regRot = 0) {
+  // v3.13.30 (per-function streams): every VM program (root and each
+  // function body) rotates its opcode values in 1..255 and its register
+  // indexes in 1..250 with its own build-drawn constants; the emitted
+  // interpreter decodes both before use, so no two programs in one build
+  // share an operand encoding and no universal decoder falls out of one
+  // program.
+  const rotOp = (v) => v === 0 ? 0 : ((v - 1 + opRot) % 255) + 1;
+  const regEnc = (v) => v === 0 ? 0 : ((v - 1 + regRot) % 250) + 1;
   const labels = program.labels instanceof Map ? program.labels : new Map();
   const offsets = [];
   let pc = 0;
@@ -913,13 +921,14 @@ function serializeProgram(program, profile) {
   const enc = (values) => { for (const value of values) { maskState = (Math.imul(maskState, 1664525) + 1013904223) >>> 0; bytes.push((value ^ (maskState & 255)) & 255); } };
   for (let k = 0; k < program.ops.length; k++) {
     const instr = program.ops[k];
-    enc([profile.opcode[instr.op]]);
+    enc([rotOp(profile.opcode[instr.op])]);
     if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') {
       const data = Buffer.from(instr.text, 'utf8');
       if (data.length === 0 || data.length > 255) throw new Error('VM constant out of range');
       enc([data.length]);
       enc(data);
-    } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL') enc([instr.idx]);
+    } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR') enc([regEnc(instr.idx)]);
+    else if (instr.op === 'GET_GLOBAL') enc([instr.idx]);
     else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'CALL_TUPLE') enc([instr.count]);
     else if (instr.op === 'MAKE_FUNCTION') enc([instr.fnIndex]);
     else if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') {
@@ -929,7 +938,7 @@ function serializeProgram(program, profile) {
     } else if (instr.op === 'FOR_IN') {
       const target = offsets[labels.get(instr.label)];
       if (target === undefined) throw new Error('unknown VM jump label');
-      enc([instr.itF, instr.itS, instr.itC, instr.k, instr.v || 0, instr.w || 0, target & 255, Math.floor(target / 256)]);
+      enc([regEnc(instr.itF), regEnc(instr.itS), regEnc(instr.itC), regEnc(instr.k), regEnc(instr.v || 0), regEnc(instr.w || 0), target & 255, Math.floor(target / 256)]);
     }
   }
   if (bytes.length === 0) throw new Error('empty VM program');
@@ -968,8 +977,17 @@ function freshNames(count) {
 // raises the same invalid-instruction error, and no new locals are declared,
 // so the trace-resistant locals-count invariants hold.
 function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen) {
+  // v3.13.30 (opaque dispatch): the whole comparison space passes through a
+  // per-tree bijective transform (xor key or additive key, drawn per tree)
+  // and the tree sorts in that transformed space, so neither the leaf
+  // equalities nor the interior thresholds expose a raw opcode value and the
+  // opcode map cannot be recovered from the dispatch shape.
+  const xorStyle = rng.randomInt(0, 2) === 0;
+  const opKey = 1 + rng.randomInt(0, 254);
+  const transform = (code) => xorStyle ? (code ^ opKey) : ((code + opKey) & 255);
+  const probe = xorStyle ? 'bit32.bxor(' + readExpr + ',' + opKey + ')' : '((' + readExpr + '+' + opKey + ')%256)';
   const items = [];
-  for (const op of dispatch) items.push({ code: profile.opcode[op], body: bodies[op] });
+  for (const op of dispatch) items.push({ code: transform(profile.opcode[op]), body: bodies[op] });
   // v3.13.29 (canary opcodes): every decoy arm keeps a verbatim copy of a
   // real arm (v3.13.26, indistinguishable shape) followed by a per-build
   // fake key-recovery step over random masked constants: plausible
@@ -977,22 +995,22 @@ function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen) {
   // static decoders into non-existent key material.
   for (const decoy of profile.decoys) {
     const base = bodies[dispatch[rng.randomInt(0, dispatch.length - 1)]];
-    items.push({ code: decoy, body: canaryGen ? canaryGen() + ' ' + base : base });
+    items.push({ code: transform(decoy), body: canaryGen ? canaryGen() + ' ' + base : base });
   }
   items.sort((a, b) => a.code - b.code);
   const emitRange = (lo, hi) => {
     if (hi - lo === 1) {
-      return 'if ' + readExpr + '==' + items[lo].code + ' then ' + items[lo].body + ' else error("E91: invalid VM instruction",0) end';
+      return 'if ' + probe + '==' + items[lo].code + ' then ' + items[lo].body + ' else error("E91: invalid VM instruction",0) end';
     }
     const window = Math.max(1, (hi - lo) >> 2);
     const base = lo + ((hi - lo) >> 1);
     const split = Math.max(lo + 1, Math.min(hi - 1, base + rng.randomInt(0, 2 * window + 1) - window));
-    return 'if ' + readExpr + '<=' + items[split - 1].code + ' then ' + emitRange(lo, split) + ' else ' + emitRange(split, hi) + ' end';
+    return 'if ' + probe + '<=' + items[split - 1].code + ' then ' + emitRange(lo, split) + ' else ' + emitRange(split, hi) + ' end';
   };
   return emitRange(0, items.length);
 }
 
-function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
+function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts, opRot = 0, regRot = 0) {
   const defs = funcDefs || [];
   const names = freshNames((traceResistant ? 39 : 25) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
@@ -1031,8 +1049,31 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   entries.forEach((e, i) => { if (e.real) slotOfPiece.set(e.idx, i + 1); });
   const realSlots = realPieces.map((_, idx) => slotOfPiece.get(idx));
   const npz = names[(traceResistant ? 35 : 23) + defs.length];
-  const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + escLit(e.p)).join(',') + '} ';
-  const literal = 'table.concat({' + realSlots.map((slot) => npz + '[' + slot + ']').join(',') + '})';
+  // v3.13.30 (lazy pieces): every real piece ships with a second per-build
+  // affine byte mask (seed + index*mul, drawn per piece) on top of the
+  // interpreter's rolling mask. The reader resolves the containing piece
+  // inline per byte and unmasks both layers at read time, so the masked
+  // program never materializes as one contiguous string in memory and a
+  // dumper only ever sees shuffled, doubly-masked fragments.
+  const pieceMasks = realPieces.map(() => ({ seed: rng.randomInt(1, 255), mul: rng.randomInt(1, 255) }));
+  const pieceCum = [];
+  let pieceAcc = 0;
+  for (const piece of realPieces) { pieceCum.push(pieceAcc); pieceAcc += piece.length; }
+  const maskedLit = (piece, k) => {
+    const m = pieceMasks[k];
+    return '"' + Array.from(piece, (b, j) => '\\' + String(b ^ ((m.seed + j * m.mul) & 255)).padStart(3, '0')).join('') + '"';
+  };
+  const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + (e.real ? maskedLit(e.p, e.idx) : escLit(e.p))).join(',') + '} ';
+  // Each branch yields byte+256 (always truthy) so the and/or chain cannot
+  // misroute on a zero byte; the +256 is subtracted back by the wrapper.
+  const pieceExpr = (p) => {
+    const parts = realPieces.map((piece, k) => {
+      const pos = '(' + p + '-' + pieceCum[k] + ')';
+      const branch = 'bit32.bxor(string.byte(' + npz + '[' + realSlots[k] + '],' + pos + '),bit32.band(' + pieceMasks[k].seed + '+(' + pos + '-1)*' + pieceMasks[k].mul + ',255))+256';
+      return k === realPieces.length - 1 ? branch : p + '<=' + (pieceCum[k] + piece.length) + ' and ' + branch;
+    });
+    return '((' + parts.join(' or ') + ')-256)';
+  };
   // v3.13.16 (mask circuit): the rolling-mask seed is no longer a visible
   // literal. It is derived at runtime by a per-build ARX-style circuit
   // (add/xor/rotate chain over random constants, 6-12 steps). The same
@@ -1070,7 +1111,11 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const caps = new Map((fd.captures || []).map((c) => [c.name, c.idx]));
     const regAccess = (idx) => (traceResistant ? names[0] + '.' + names[18] + '[' + idx + ']' : names[5] + '[' + idx + ']');
     const globalExprs = (fd.program.globals || []).map((g) => (caps.has(g) ? regAccess(caps.get(g)) : g));
-    const sub = emitVmSource(serializeProgram(fd.program, profile), profile, fd.program.varCount, traceResistant, globalExprs, fd.program.functions, { paramCount: fd.params });
+    // v3.13.30: each function body draws its own opcode/register rotations,
+    // so no two programs in one build share an operand encoding.
+    const rotF = rng.randomInt(0, 254);
+    const regRotF = rng.randomInt(0, 249);
+    const sub = emitVmSource(serializeProgram(fd.program, profile, rotF, regRotF), profile, fd.program.varCount, traceResistant, globalExprs, fd.program.functions, { paramCount: fd.params }, rotF, regRotF);
     return 'local function ' + names[(traceResistant ? 35 : 23) + i] + '(...) ' + sub + ' end ';
   });
   const factoryTable = defs.length === 0 ? '' : (traceResistant ? '' : 'local ' + nfnt + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[(23) + i]).join(',') + '} ');
@@ -1109,12 +1154,13 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // carry VM functions (latent TR + function + jump collision).
     const ftp = names[38 + defs.length];
     const V = (f) => nv + '.' + f;
-    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '+' + V(fk) + '-1),bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
+    const regDec = (x) => '(((' + x + '-1-' + regRot + ')%250)+1)';
+    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(' + pieceExpr(V(fp) + '+' + V(fk) + '-1') + ',bit32.band(' + V(fm) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
       PUSH_NUMBER: pushBody('tonumber(' + V(ft) + ')'),
       PUSH_STRING: pushBody(V(ft)),
-      LOAD_VAR: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fv) + '[' + V(fx) + ']',
-      STORE_VAR: V(fx) + '=' + nr + '() ' + V(fv) + '[' + V(fx) + ']=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1',
+      LOAD_VAR: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fv) + '[' + regDec(V(fx)) + ']',
+      STORE_VAR: V(fx) + '=' + nr + '() ' + V(fv) + '[' + regDec(V(fx)) + ']=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1',
       PRINT: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 print(' + V(fx) + ')',
       GET_GLOBAL: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fe) + '[' + V(fx) + ']',
       GET_PROP: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fy) + '[' + V(fx) + ']',
@@ -1143,7 +1189,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       MAKE_TABLE: V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']={}',
       LEN: V(fst) + '[' + V(fs) + ']=#' + V(fst) + '[' + V(fs) + ']',
                   CALL_TUPLE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(ftp) + '=table.pack(' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + '))) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '+3 ' + V(fst) + '[' + V(fs) + '-2]=' + V(ftp) + '[1] ' + V(fst) + '[' + V(fs) + '-1]=' + V(ftp) + '[2] ' + V(fst) + '[' + V(fs) + ']=' + V(ftp) + '[3]',
-                              FOR_IN: V(fa) + '=' + nr + '() ' + V(ft) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=' + V(fv) + '[' + V(fa) + '] ' + V(fk) + '=table.pack(' + V(ftp) + '(' + V(fv) + '[' + V(ft) + '],' + V(fv) + '[' + V(fy) + '])) if ' + V(fk) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + V(fy) + ']=' + V(fk) + '[1] ' + V(fv) + '[' + V(nfc) + ']=' + V(fk) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + V(nfr) + ']=' + V(fk) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + V(nfo) + ']=' + V(fk) + '[3] end end',
+                              FOR_IN: V(fa) + '=' + nr + '() ' + V(ft) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=' + V(fv) + '[' + regDec(V(fa)) + '] ' + V(fk) + '=table.pack(' + V(ftp) + '(' + V(fv) + '[' + regDec(V(ft)) + '],' + V(fv) + '[' + regDec(V(fy)) + '])) if ' + V(fk) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end else ' + V(fv) + '[' + regDec(V(fy)) + ']=' + V(fk) + '[1] ' + V(fv) + '[' + regDec(V(nfc)) + ']=' + V(fk) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + regDec(V(nfr)) + ']=' + V(fk) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + regDec(V(nfo)) + ']=' + V(fk) + '[3] end end',
     };
     const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
@@ -1154,20 +1200,25 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       const cSlot = 1 + rng.randomInt(0, 200);
       return V(fx) + '=bit32.bxor(' + cKey + ',bit32.band(' + V(fm) + ',255)) ' + V(fv) + '[' + cSlot + ']=string.char(bit32.band(' + V(fx) + ',127))';
     };
-    const chain = emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary) + ' end return ' + V(frv);
+    // v3.13.30 (dual-path dispatch): two independently transformed trees
+    // ship in every build and the current rolling-mask state picks the path
+    // per instruction, so a tracer pattern-matching one path only ever
+    // sees part of the stream; both paths are semantically identical.
+    const chain = 'if bit32.band(' + V(fm) + ',3)<2 then ' + emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary) + ' else ' + emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary) + ' end end return ' + V(frv);
     // v3.13.21: the state table is declared before the factories so a
     // self-recursive factory can read its closure from the register file
     // (nv.fv); the factory table is then assigned onto the state table.
     const stateExtra = ',' + frv + '=nil';
-    const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
+    const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + regDec(V(fak)) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
     const fnTable = defs.length ? nv + '.' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '} ' : '';
-    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fb + '=' + literal + ',' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(string.byte(' + V(fb) + ',' + V(fp) + '),bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=' + nr + '() ' + chain;
+    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(' + pieceExpr(V(fp)) + ',bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
   }
+  const regDec = (x) => '(((' + x + '-1-' + regRot + ')%250)+1)';
   const bodies = {
-    PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
-    PUSH_STRING: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(string.byte(' + nb + ',' + npc + '+' + nk + '-1),bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ns,
-    LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + nx + ']',
-    STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + nx + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
+    PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(' + pieceExpr(npc + '+' + nk + '-1') + ',bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
+    PUSH_STRING: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(' + pieceExpr(npc + '+' + nk + '-1') + ',bit32.band(' + nm + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ns,
+    LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + regDec(nx) + ']',
+    STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + regDec(nx) + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
     GET_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ne + '[' + nx + ']',
     GET_PROP: 'local ' + nx + '=' + nst + '[' + nsp + '] local ' + ny + '=' + nst + '[' + nsp + '-1] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + ny + '[' + nx + ']',
@@ -1196,7 +1247,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     MAKE_TABLE: nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']={}',
     LEN: nst + '[' + nsp + ']=#' + nst + '[' + nsp + ']',
     CALL_TUPLE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nz + ',' + nrs + ',' + nob + '=' + nfu + '(table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + '+3 ' + nst + '[' + nsp + '-2]=' + nz + ' ' + nst + '[' + nsp + '-1]=' + nrs + ' ' + nst + '[' + nsp + ']=' + nob,
-    FOR_IN: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nrb + '() local ' + nob + '=' + nrb + '() local ' + nlen + '=' + nrb + '() local ' + ns + '=' + nrb + '() local ' + nx + '=' + nrb + '() local ' + ny + '=' + nrb + '() local ' + nz + ',' + na + ',' + nfu + '=' + nvr + '[' + na + '](' + nvr + '[' + nfu + '],' + nvr + '[' + nrs + ']) if ' + nz + '==nil then ' + npc + '=' + nx + '+' + ny + '*256+1 ' + nm + '=' + maskInit + ' for ' + nrs + '=1,' + npc + '-1 do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 end else ' + nvr + '[' + nrs + ']=' + nz + ' ' + nvr + '[' + nob + ']=' + nz + ' if ' + nlen + '>0 then ' + nvr + '[' + nlen + ']=' + na + ' end if ' + ns + '>0 then ' + nvr + '[' + ns + ']=' + nfu + ' end end',
+    FOR_IN: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nrb + '() local ' + nob + '=' + nrb + '() local ' + nlen + '=' + nrb + '() local ' + ns + '=' + nrb + '() local ' + nx + '=' + nrb + '() local ' + ny + '=' + nrb + '() local ' + nz + ',' + na + ',' + nfu + '=' + nvr + '[' + regDec(na) + '](' + nvr + '[' + regDec(nfu) + '],' + nvr + '[' + regDec(nrs) + ']) if ' + nz + '==nil then ' + npc + '=' + nx + '+' + ny + '*256+1 ' + nm + '=' + maskInit + ' for ' + nrs + '=1,' + npc + '-1 do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 end else ' + nvr + '[' + regDec(nrs) + ']=' + nz + ' ' + nvr + '[' + regDec(nob) + ']=' + nz + ' if ' + nlen + '>0 then ' + nvr + '[' + regDec(nlen) + ']=' + na + ' end if ' + ns + '>0 then ' + nvr + '[' + regDec(ns) + ']=' + nfu + ' end end',
   };
   const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {
@@ -1207,12 +1258,13 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const cSlot = 1 + rng.randomInt(0, 200);
     return 'local ' + nx + '=bit32.bxor(' + cKey + ',bit32.band(' + nm + ',255)) ' + nvr + '[' + cSlot + ']=string.char(bit32.band(' + nx + ',127))';
   };
-  const chain = emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' end return ' + nrv;
-  const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
+  // v3.13.30 (dual-path dispatch): see the trace-resistant chain above.
+  const chain = 'if bit32.band(' + nm + ',3)<2 then ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' else ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' end end return ' + nrv;
+  const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + regDec(nak) + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
   // register file slot instead of a not-yet-declared upvalue.
-  return scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nb + '=' + literal + ' local ' + nm + '=' + maskInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(string.byte(' + nb + ',' + npc + '),bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=' + nrb + '() ' + chain;
+  return scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nm + '=' + maskInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 local ' + nx + '=bit32.bxor(' + pieceExpr(npc) + ',bit32.band(' + nm + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
