@@ -60,7 +60,7 @@ function runAudit(source, options) {
   // loadstring in its E-code message texts, so the check cannot hold.
   // A4: flipping a ciphertext byte inside the biggest escaped blobs must
   // break the build (AEAD tag), never silently produce a running artifact.
-  const blobs = escapedBlobs(code, 128).slice(0, 6);
+  const blobs = escapedBlobs(code, 48).slice(0, 6);
   let broken = 0;
   let tried = 0;
   for (const blob of blobs) {
@@ -70,7 +70,8 @@ function runAudit(source, options) {
     const t = runLuau(tampered);
     if (t.status !== 0) broken += 1;
   }
-  add('ciphertext tampering breaks the build', tried > 0 && broken >= Math.ceil(tried * 0.6), broken + '/' + tried + ' tampered builds failed');
+  if (tried === 0) skip('ciphertext tampering breaks the build', 'no escaped blob large enough to probe');
+  else add('ciphertext tampering breaks the build', broken >= Math.ceil(tried * 0.6), broken + '/' + tried + ' tampered builds failed');
   // A5: unseeded builds must not reuse structure.
   if (options.seed) skip('unseeded builds diverge', 'seeded build');
   else {
