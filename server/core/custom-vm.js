@@ -1209,7 +1209,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // self-recursive factory can read its closure from the register file
     // (nv.fv); the factory table is then assigned onto the state table.
     const stateExtra = ',' + frv + '=nil';
-    const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + regDec(V(fak)) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
+    const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
     const fnTable = defs.length ? nv + '.' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '} ' : '';
     return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(fx) + '=bit32.bxor(' + pieceExpr(V(fp)) + ',bit32.band(' + V(fm) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
   }
@@ -1260,7 +1260,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   };
   // v3.13.30 (dual-path dispatch): see the trace-resistant chain above.
   const chain = 'if bit32.band(' + nm + ',3)<2 then ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' else ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' end end return ' + nrv;
-  const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + regDec(nak) + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
+  const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
   // register file slot instead of a not-yet-declared upvalue.
