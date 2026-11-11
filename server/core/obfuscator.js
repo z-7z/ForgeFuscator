@@ -27,7 +27,8 @@ const LUAU_KEYWORDS = new Set(['and', 'break', 'continue', 'do', 'else', 'elseif
 const LUAU_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[(=*)\[[\s\S]*?\]\1\]|[A-Za-z_][A-Za-z0-9_]*/g;
 const runtimeError = (code, original) => (DEBUG_RUNTIME_ERRORS ? original : `${code}: ${original}`);
 let vmRuntimeSource = null;
-let aeadDecoderSource = null;
+let aeadTemplate = null;
+let aeadConstants = null;
 let kdfTemplate = null;
 let kdfConstants = null;
 function getVmRuntime() {
@@ -38,15 +39,37 @@ function getVmRuntime() {
     );
     const marker = 'return{luau_newsettings=Q,luau_validatesettings=R,luau_deserialize=ac,luau_load=ad,luau_getcoverage=aa}';
     if (!source.endsWith(marker)) throw new Error('VM export marker not found.');
-    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)() local chunkKdf=(function() __KDF_SOURCE__ end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble,kdf=chunkKdf}`;
+    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() __AEAD_SOURCE__ end)() local chunkKdf=(function() __KDF_SOURCE__ end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble,kdf=chunkKdf}`;
   }
   return vmRuntimeSource;
 }
-function getAeadDecoder() {
-  if (aeadDecoderSource === null) {
-    aeadDecoderSource = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8').replace('"LUAU-VM:3"', 'string.char(76,85,65,85,45,86,77,58,51)');
+// v3.13.28: the ChaCha20 "expand 32-byte k" constants and the default AAD
+// label never ship as visible fingerprints either. The cached template marks
+// both spots; every build draws its own u32 LCG mask chain (the same
+// technique as the SHA-256 tables in v3.13.26) and its own random AAD label
+// bytes. The cipher math itself is untouched.
+function getAeadTemplate() {
+  if (aeadTemplate === null) {
+    const raw = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
+    const xTable = /local x=\{(\d+,\d+,\d+,\d+)\}/.exec(raw);
+    if (!xTable || !raw.includes('LUAU-VM:3')) throw new Error('aead constant table not found.');
+    aeadConstants = xTable[1].split(',').map(Number);
+    aeadTemplate = raw.replace('"LUAU-VM:3"', '__AEAD_AAD__').replace(xTable[0], 'local x=__AEAD_X__');
   }
-  return aeadDecoderSource;
+  return aeadTemplate;
+}
+function obfuscateAeadSource() {
+  getAeadTemplate();
+  const seedX = buildRng.randomBytes(4).readUInt32LE(0);
+  const mulA = 1 + 2 * buildRng.randomInt(0, 524287);
+  const addC = buildRng.randomBytes(4).readUInt32LE(0);
+  let state = seedX;
+  const masked = aeadConstants.map((v) => { state = (state * mulA + addC) % 4294967296; return (v ^ state) >>> 0; });
+  const tableAndLoop = '{' + masked.join(',') + '} local aqz1=' + seedX + ' for aqz2=1,' + aeadConstants.length + ' do aqz1=(aqz1*' + mulA + '+' + addC + ')%4294967296 x[aqz2]=bit32.bxor(x[aqz2],aqz1) end';
+  const aadBytes = buildRng.randomBytes(8);
+  return getAeadTemplate()
+    .replace('__AEAD_X__', () => tableAndLoop)
+    .replace('__AEAD_AAD__', () => 'string.char(' + Array.from(aadBytes).join(',') + ')');
 }
 // v3.13.26: the SHA-256 K/H tables never ship as visible constants. The
 // cached template replaces both table literals with markers; each build
@@ -238,7 +261,7 @@ function obfuscate(source, options) {
     if (!vmApplied) bytecode = compile(compileSource);
   }
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
-  const embeddedDecoder = getAeadDecoder();
+  const embeddedDecoder = obfuscateAeadSource();
   const chunks = [];
   const chunkTarget = (config.compact ? 3 + (buildRng.randomBytes(1)[0] % 3) : 5 + (buildRng.randomBytes(1)[0] % 12)) + (config.decoys ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0);
   const timerThreshold = config.antiDumper ? 2 + (buildRng.randomBytes(1)[0] % 4) : 0;
@@ -281,7 +304,14 @@ function obfuscate(source, options) {
   const keyCircuitB = tripleKeySplit ? generateKeyCircuit() : null;
   const keyShareA = evaluateCircuit(keyCircuit);
   const payloadKey = tripleKeySplit ? (() => { const keyShareB = evaluateCircuit(keyCircuitB); return Buffer.from(keyShareA.map((b, i) => b ^ keyShareB[i])); })() : keyShareA;
-  const chunkSalt = Buffer.concat([Buffer.from('LUAU-CHUNK-HKDF-v2:'), randomBytes(16)]);
+  // v3.13.28: the fixed HKDF salt prefix and the layer labels were
+  // fingerprint strings; they are now opaque per-build random bytes. HKDF
+  // itself, the derived keys and every primitive are untouched.
+  const chunkSalt = randomBytes(32);
+  const doubleInfoPrefix = randomBytes(12);
+  const tripleInfoPrefix = randomBytes(12);
+  const doubleAadLabel = randomBytes(12);
+  const tripleAadLabel = randomBytes(12);
   // v3.13.12.1: the key ratchet was withdrawn — runtime chain state could
   // desynchronize from build-time keys on hideVM/triple/lazy combinations
   // (E53: Integrity check failed). Keys derive from payloadKey exactly as
@@ -311,7 +341,7 @@ function obfuscate(source, options) {
     // sealed with an independently HKDF-derived key, then the whole inner
     // envelope goes through the normal seal pipeline. Both keys stay
     // CSPRNG-derived; ChaCha20-Poly1305 and Poly1305 themselves untouched.
-    const innerInfo = (config.doubleEncryption && isDerivedPayload) ? Buffer.from('LUAU-DOUBLE-V2:' + role + ':' + ordinal + ':' + bytes.length) : null;
+    const innerInfo = (config.doubleEncryption && isDerivedPayload) ? Buffer.concat([doubleInfoPrefix, Buffer.from(':' + role + ':' + ordinal + ':' + bytes.length)]) : null;
     const header = Buffer.from(buildID + ":" + watermark + ":" + role + ":" + ordinal + ":" + bytes.length + ":");
     const aad = Buffer.from(buildID + ":" + role + ":" + ordinal + ":" + bytes.length + ":" + randomBytes(8).toString('hex'));
     const chunkInfo = Buffer.from(buildID + ':' + role + ':' + ordinal + ':' + bytes.length);
@@ -329,16 +359,19 @@ function obfuscate(source, options) {
     // layer and the outer envelope then seal the result. Three independently
     // derived keys protect every derived chunk; the primitives themselves are
     // untouched (rule 1).
-    const tripleInfo = (config.tripleEncryption && isDerivedPayload) ? Buffer.from('LUAU-TRIPLE-V3:' + role + ':' + ordinal + ':' + bytes.length) : null;
-    if (tripleInfo !== null) {
-      const tripleKeyBytes = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, tripleInfo, 32));
-      const triple = encrypt(contentBytes, tripleKeyBytes, undefined, Buffer.from('LUAU-TRIPLE-V3'));
-      contentBytes = Buffer.concat([triple.tag, triple.nonce, triple.ciphertext]);
-    }
-    if (innerInfo !== null) {
-      const innerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, innerInfo, 32));
-      const inner = encrypt(contentBytes, innerKey, undefined, Buffer.from('LUAU-DOUBLE-V2'));
-      contentBytes = Buffer.concat([inner.tag, inner.nonce, inner.ciphertext]);
+    const tripleInfo = (config.tripleEncryption && isDerivedPayload) ? Buffer.concat([tripleInfoPrefix, Buffer.from(':' + role + ':' + ordinal + ':' + bytes.length)]) : null;
+    // v3.13.28: when both inner layers are on, the wrap order is drawn per
+    // build instead of the fixed triple-then-double sequence, so the layer
+    // order is not a fingerprint; the runtime unwraps in exact reverse.
+    const layerSteps = [];
+    if (tripleInfo !== null) layerSteps.push({ info: tripleInfo, label: tripleAadLabel });
+    if (innerInfo !== null) layerSteps.push({ info: innerInfo, label: doubleAadLabel });
+    const tripleFirst = layerSteps.length === 2 ? buildRng.randomBytes(1)[0] % 2 === 0 : true;
+    if (!tripleFirst) layerSteps.reverse();
+    for (const layerStep of layerSteps) {
+      const layerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, layerStep.info, 32));
+      const layerEnv = encrypt(contentBytes, layerKey, undefined, layerStep.label);
+      contentBytes = Buffer.concat([layerEnv.tag, layerEnv.nonce, layerEnv.ciphertext]);
     }
     const envelope = encrypt(contentBytes, chunkKey, undefined, aad);
     const keyAssembler = role === 'engine' || role === 'verifier' || !internalDecoderReady ? bootstrapKeyName : `((engine and engine[${slots.assemble}]) or ${bootstrapKeyName})`;
@@ -350,7 +383,46 @@ function obfuscate(source, options) {
     const decryptCall = TR ? (config.antiTamper ? `s.ok,s.pt=pcall(function() return ${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a) end)
 if not s.ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `s.pt=${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a)`) : (config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
 if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`);
-    const rendered = `function()
+        const doubleUnwrap = innerInfo !== null ? (TR ? `s.it=string.sub(s.pt,1,16)
+s.inn=string.sub(s.pt,17,28)
+s.ic=string.sub(s.pt,29)
+s.ik=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
+s.io,s.ip=pcall(function() return ${decodeExpression}(s.ic,s.ik,s.inn,s.it,${luaStr(doubleAadLabel)}) end)
+if not s.io then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+s.pt=s.ip
+s.ik=nil s.it=nil s.inn=nil s.ic=nil s.ip=nil
+` : `local innerTag=string.sub(${names.plaintext},1,16)
+local innerNonce=string.sub(${names.plaintext},17,28)
+local innerCt=string.sub(${names.plaintext},29)
+local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
+local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,${luaStr(doubleAadLabel)}) end)
+if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=innerPlain
+innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
+`) : '';
+    const tripleUnwrap = tripleInfo !== null ? (TR ? `
+s.tt=string.sub(s.pt,1,16)
+s.tn=string.sub(s.pt,17,28)
+s.tc=string.sub(s.pt,29)
+s.tk=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
+s.to,s.tp=pcall(function() return ${decodeExpression}(s.tc,s.tk,s.tn,s.tt,${luaStr(tripleAadLabel)}) end)
+if not s.to then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+s.pt=s.tp
+s.tk=nil s.tt=nil s.tn=nil s.tc=nil s.tp=nil
+` : `
+local tripleTag=string.sub(${names.plaintext},1,16)
+local tripleNonce=string.sub(${names.plaintext},17,28)
+local tripleCt=string.sub(${names.plaintext},29)
+local tripleKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
+local tripleOk,triplePlain=pcall(function() return ${decodeExpression}(tripleCt,tripleKey,tripleNonce,tripleTag,${luaStr(tripleAadLabel)}) end)
+if not tripleOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=triplePlain
+tripleKey=nil tripleTag=nil tripleNonce=nil tripleCt=nil triplePlain=nil
+`) : '';
+    // v3.13.28: the unwrap blocks are emitted in the exact reverse of the
+    // randomized wrap order, so the textual layer sequence varies per build.
+    const layerUnwrap = tripleFirst ? doubleUnwrap + tripleUnwrap : tripleUnwrap + doubleUnwrap;
+const rendered = `function()
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 ${TR ? `local s={}
 s.ct=${values[0]} s.n=${values[1]} s.t=${values[2]} s.a=${values[3]}${isDerivedPayload ? `
@@ -363,41 +435,7 @@ ${pieces.assemble}`}
 ${config.bogusFlow ? `if string.len(${TR ? 's.a' : names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${decryptCall}
 ${config.bogusFlow ? `if string.len(${TR ? 's.pt' : names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
-${innerInfo !== null ? (TR ? `s.it=string.sub(s.pt,1,16)
-s.inn=string.sub(s.pt,17,28)
-s.ic=string.sub(s.pt,29)
-s.ik=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
-s.io,s.ip=pcall(function() return ${decodeExpression}(s.ic,s.ik,s.inn,s.it,"LUAU-DOUBLE-V2") end)
-if not s.io then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-s.pt=s.ip
-s.ik=nil s.it=nil s.inn=nil s.ic=nil s.ip=nil
-` : `local innerTag=string.sub(${names.plaintext},1,16)
-local innerNonce=string.sub(${names.plaintext},17,28)
-local innerCt=string.sub(${names.plaintext},29)
-local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
-local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,"LUAU-DOUBLE-V2") end)
-if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-${names.plaintext}=innerPlain
-innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
-`) : ''}${tripleInfo !== null ? (TR ? `
-s.tt=string.sub(s.pt,1,16)
-s.tn=string.sub(s.pt,17,28)
-s.tc=string.sub(s.pt,29)
-s.tk=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
-s.to,s.tp=pcall(function() return ${decodeExpression}(s.tc,s.tk,s.tn,s.tt,"LUAU-TRIPLE-V3") end)
-if not s.to then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-s.pt=s.tp
-s.tk=nil s.tt=nil s.tn=nil s.tc=nil s.tp=nil
-` : `
-local tripleTag=string.sub(${names.plaintext},1,16)
-local tripleNonce=string.sub(${names.plaintext},17,28)
-local tripleCt=string.sub(${names.plaintext},29)
-local tripleKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
-local tripleOk,triplePlain=pcall(function() return ${decodeExpression}(tripleCt,tripleKey,tripleNonce,tripleTag,"LUAU-TRIPLE-V3") end)
-if not tripleOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
-${names.plaintext}=triplePlain
-tripleKey=nil tripleTag=nil tripleNonce=nil tripleCt=nil triplePlain=nil
-`) : ''}${config.compress ? `${TR ? 's.pt' : names.plaintext}=${runtimeNames.inflate}(${TR ? 's.pt' : names.plaintext})` : ''}
+${layerUnwrap}${config.compress ? `${TR ? 's.pt' : names.plaintext}=${runtimeNames.inflate}(${TR ? 's.pt' : names.plaintext})` : ''}
 ${TR ? 's.k=nil' : 'reconstructedKey=nil'}
 ${config.antiTamper ? `if #${TR ? 's.pt' : names.plaintext}~=${header.length + bytes.length} or string.sub(${TR ? 's.pt' : names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${TR ? 's.pt' : names.plaintext}=string.sub(${TR ? 's.pt' : names.plaintext},${header.length + 1})` : ''}
@@ -420,7 +458,8 @@ end`;
   }
   // Preserve the engine's protected-call cleanup while propagating original errors.
   const kdfSource = obfuscateKdfSource();
-  const runtime = getVmRuntime().replace('__KDF_SOURCE__', () => kdfSource);
+  const engineAeadSource = obfuscateAeadSource();
+  const runtime = getVmRuntime().replace('__KDF_SOURCE__', () => kdfSource).replace('__AEAD_SOURCE__', () => engineAeadSource);
   const adapter = `local api=(function() ${runtime} end)()
 return {[${slots.settings}]=function()
 local s=api.luau_newsettings()
@@ -495,15 +534,17 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // number) and captured-reference drift cover the remaining hook styles.
   // On detection the run prints decoy tokens, wipes every chunk and fails
   // silently, so the dumper's log is polluted and nothing survives.
+  // v3.13.28: the timing probe averages 3 baseline/probe samples and widens
+  // the tolerance margin (x150 + 0.15) so loaded hosts stay quiet.
   const antiLoggerDecoys = config.antiLogger ? [Buffer.from(buildRng.randomBytes(10)).toString('hex'), Buffer.from(buildRng.randomBytes(10)).toString('hex')] : null;
   const antiLoggerGuard = config.antiLogger ? `local loggerProbes={string.char,string.rep,string.sub,tostring,os.clock}
 local loggerHit=false
 local function verifyLogger()
 if loggerHit then return end
 if string.char~=loggerProbes[1] or string.rep~=loggerProbes[2] or string.sub~=loggerProbes[3] or tostring~=loggerProbes[4] or os.clock~=loggerProbes[5] then loggerHit=true end
-local lb0=os.clock() local lw0=0 for li=1,20000 do lw0=lw0+1 end local lb1=os.clock()
-local lw1=0 local lb2=os.clock() for li=1,20000 do lw1=lw1+#string.char(65) end local lb3=os.clock()
-if (lb3-lb2)>(lb1-lb0)*100+0.05 then loggerHit=true end
+local lba=0 local lpr=0 for lz=1,3 do local la=os.clock() local lw=0 for li=1,20000 do lw=lw+1 end lba=lba+(os.clock()-la)
+local lc=os.clock() local lp=0 for li=1,20000 do lp=lp+#string.char(65) end lpr=lpr+(os.clock()-lc) end
+if lpr>lba*150+0.15 then loggerHit=true end
 local lid1=tostring(loggerProbes[1]) local lid2=tostring(loggerProbes[2])
 if string.find(lid1,"builtin",1,true)==nil and string.find(lid1,"0x",1,true)==nil then loggerHit=true end
 if string.find(lid2,"builtin",1,true)==nil and string.find(lid2,"0x",1,true)==nil then loggerHit=true end
