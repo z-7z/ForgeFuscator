@@ -26,6 +26,11 @@ function kdfConstants() {
   return [...raw.matchAll(/local [kh]=\{([\d,]+)\}/g)].flatMap((m) => m[1].split(','));
 }
 
+function aeadConstants() {
+  const raw = fs.readFileSync(path.join(root, 'runtime/aead.luau'), 'utf8');
+  return [...raw.matchAll(/local x=\{([\d,]+)\}/g)].flatMap((m) => m[1].split(','));
+}
+
 function escapedBlobs(code, minBytes) {
   // each escaped byte is 4 chars (backslash + 3 digits), so {N,} on the
   // escape sequence means a contiguous run of at least N payload bytes.
@@ -53,9 +58,10 @@ function runAudit(source, options) {
   const expected = runLuau(source);
   const run = runLuau(code);
   add('artifact runs and prints the original output', run.status === 0 && run.stdout === expected.stdout, (run.stderr || '').slice(0, 200));
-  // A2: SHA-256 tables must not be fingerprintable (v3.13.26).
-  const leaks = kdfConstants().filter((c) => code.includes(c));
-  add('SHA-256 constants hidden', leaks.length === 0, leaks.slice(0, 3).join(','));
+  // A2: SHA-256 tables (v3.13.26) plus the ChaCha20 constants and the fixed
+  // layer/AAD labels (v3.13.28) must not be fingerprintable.
+  const leaks = [...kdfConstants(), ...aeadConstants(), 'LUAU-DOUBLE-V2', 'LUAU-TRIPLE-V3', 'LUAU-CHUNK-HKDF-v2', 'LUAU-VM:3'].filter((c) => code.includes(c));
+  add('crypto constants and layer labels hidden', leaks.length === 0, leaks.slice(0, 3).join(','));
   // A3 (no loadstring reference) was dropped: every build mentions
   // loadstring in its E-code message texts, so the check cannot hold.
   // A4: flipping a ciphertext byte inside the biggest escaped blobs must
