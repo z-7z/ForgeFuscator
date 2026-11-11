@@ -41,10 +41,19 @@ test('decoys build runs and prints the same output', () => {
   assertRuns('print("decoy-ok")', { decoys: true });
 });
 test('decoys build is larger than the plain build', () => {
+  // v3.13.26: per-build masked kdf tables and random filler junk make a
+  // single-seed length comparison noisy - the plain build can luck into
+  // fatter junk than the decoys build. The guaranteed decoy invariant is
+  // the extra sealed chunk slots, so the decoys total must exceed the
+  // plain total across seeds.
   const source = 'print("size-check")';
-  const plain = obfuscate(source, { seed: 'size-check' });
-  const withDecoys = obfuscate(source, { seed: 'size-check', decoys: true });
-  assert.ok(withDecoys.length > plain.length);
+  let plainTotal = 0;
+  let decoysTotal = 0;
+  for (const seed of ['size-check', 'size-a', 'size-b', 'size-c']) {
+    plainTotal += obfuscate(source, { seed }).length;
+    decoysTotal += obfuscate(source, { seed, decoys: true }).length;
+  }
+  assert.ok(decoysTotal > plainTotal, 'decoys builds must add bulk in total');
 });
 test('decoys with compress still runs', () => {
   assertRuns('print("decoy-compress")', { decoys: true, compress: true });

@@ -28,7 +28,8 @@ const LUAU_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[(=*)\[[\s\S]
 const runtimeError = (code, original) => (DEBUG_RUNTIME_ERRORS ? original : `${code}: ${original}`);
 let vmRuntimeSource = null;
 let aeadDecoderSource = null;
-let kdfSource = null;
+let kdfTemplate = null;
+let kdfConstants = null;
 function getVmRuntime() {
   if (vmRuntimeSource === null) {
     const source = fs.readFileSync(path.join(root, 'runtime/vm.lua'), 'utf8').trimEnd().replace(
@@ -37,7 +38,7 @@ function getVmRuntime() {
     );
     const marker = 'return{luau_newsettings=Q,luau_validatesettings=R,luau_deserialize=ac,luau_load=ad,luau_getcoverage=aa}';
     if (!source.endsWith(marker)) throw new Error('VM export marker not found.');
-    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)() local chunkKdf=(function() ${getKdfSource()} end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble,kdf=chunkKdf}`;
+    vmRuntimeSource = source.slice(0, -marker.length) + `local chunkDecrypt=(function() ${getAeadDecoder()} end)() local chunkKdf=(function() __KDF_SOURCE__ end)() local keyAssemble=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end ${marker.slice(0, -1)},decrypt=chunkDecrypt,keyAssemble=keyAssemble,kdf=chunkKdf}`;
   }
   return vmRuntimeSource;
 }
@@ -47,9 +48,38 @@ function getAeadDecoder() {
   }
   return aeadDecoderSource;
 }
-function getKdfSource() {
-  if (kdfSource === null) kdfSource = fs.readFileSync(path.join(root, 'runtime/kdf.luau'), 'utf8');
-  return kdfSource;
+// v3.13.26: the SHA-256 K/H tables never ship as visible constants. The
+// cached template replaces both table literals with markers; each build
+// draws its own u32 LCG mask chain (the multiplier stays under 2^21 so every
+// step stays exact in Lua doubles) and ships masked literals plus a short
+// runtime loop that unmasks the tables before digest runs. The digest math
+// itself is untouched - only the constant representation changes, per build.
+function getKdfTemplate() {
+  if (kdfTemplate === null) {
+    const raw = fs.readFileSync(path.join(root, 'runtime/kdf.luau'), 'utf8');
+    const kTable = /local k=\{([\d,]+)\}/.exec(raw);
+    const hTable = /local h=\{([\d,]+)\}/.exec(raw);
+    if (!kTable || !hTable) throw new Error('kdf constant tables not found.');
+    kdfConstants = { k: kTable[1].split(',').map(Number), h: hTable[1].split(',').map(Number) };
+    if (kdfConstants.k.length !== 64 || kdfConstants.h.length !== 8) throw new Error('kdf constant tables have unexpected sizes.');
+    kdfTemplate = raw.replace(kTable[0], 'local k=__KDF_K__').replace(hTable[0], 'local h=__KDF_H__');
+  }
+  return kdfTemplate;
+}
+function obfuscateKdfSource() {
+  getKdfTemplate();
+  const seedK = buildRng.randomBytes(4).readUInt32LE(0);
+  const seedH = buildRng.randomBytes(4).readUInt32LE(0);
+  const mulA = 1 + 2 * buildRng.randomInt(0, 524287);
+  const addC = buildRng.randomBytes(4).readUInt32LE(0);
+  const maskTable = (values, seed, chainVar, loopVar, tableName) => {
+    let state = seed;
+    const masked = values.map((v) => { state = (state * mulA + addC) % 4294967296; return (v ^ state) >>> 0; });
+    return '{' + masked.join(',') + '} local ' + chainVar + '=' + seed + ' for ' + loopVar + '=1,' + values.length + ' do ' + chainVar + '=(' + chainVar + '*' + mulA + '+' + addC + ')%4294967296 ' + tableName + '[' + loopVar + ']=bit32.bxor(' + tableName + '[' + loopVar + '],' + chainVar + ') end';
+  };
+  return getKdfTemplate()
+    .replace('__KDF_K__', () => maskTable(kdfConstants.k, seedK, 'kqz1', 'kqz2', 'k'))
+    .replace('__KDF_H__', () => maskTable(kdfConstants.h, seedH, 'kqz3', 'kqz4', 'h'));
 }
 function obscureFields(source) {
   const reserved = new Set(LUAU_KEYWORDS);
@@ -389,7 +419,8 @@ end`;
     return slot;
   }
   // Preserve the engine's protected-call cleanup while propagating original errors.
-  const runtime = getVmRuntime();
+  const kdfSource = obfuscateKdfSource();
+  const runtime = getVmRuntime().replace('__KDF_SOURCE__', () => kdfSource);
   const adapter = `local api=(function() ${runtime} end)()
 return {[${slots.settings}]=function()
 local s=api.luau_newsettings()
@@ -525,7 +556,7 @@ local ${runtimeNames.timer}=os.clock()
 ${leaseGate}
 ${sharedSymbols ? sharedSymbols.decoder + '\n' : ''}  local ${decoderName}=(function() ${embeddedDecoder} end)()
 ${config.compress ? `local ${runtimeNames.inflate}=(function() ${emitInflateSource()} end)()` : ''}
-  local ${runtimeNames.kdf}=(function() ${getKdfSource()} end)()
+  local ${runtimeNames.kdf}=(function() ${kdfSource} end)()
 local ${bootstrapKeyName}=function(parts)local out=buffer.create(32)for i=1,#parts do local p=parts[i]for j=1,#p[2] do buffer.writeu8(out,p[1]+j-1,bit32.bxor(string.byte(p[2],j),string.byte(p[3],j)))end end local result=buffer.tostring(out)buffer.fill(out,0,0)return result end
 local ${runtimeNames.derived}
 ${config.traceResistant ? 'local box={cr=0}' : 'local chunkReads=0'}
