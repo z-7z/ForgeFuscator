@@ -661,7 +661,7 @@ ${config.traceResistant ? `box.cr=box.nr
 box.rd=${runtimeNames.chunks}[index]` : `chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]`}
 if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-${config.antiDumper ? `${runtimeNames.chunks}[index]=function() return ${luaStr(sinkholeJunk[index % sinkholeJunk.length])} end` : `${runtimeNames.chunks}[index]=nil`}
+${config.antiDumper ? `${runtimeNames.chunks}[index]=function() local djj={${sinkholeJunk.map((j) => luaStr(j)).join(',')}} return djj[1+(index%4)] end` : `${runtimeNames.chunks}[index]=nil`}
 ${config.traceResistant ? `box.ok,box.bt=pcall(box.rd) if not box.ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(box.bt,0) end` : `local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end`}
 ${checkpoint}
 if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
