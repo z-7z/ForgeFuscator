@@ -77,7 +77,9 @@ test('VM encoding uses a rolling per-byte mask (v3.13.5)', () => {
   const bytes = serializeProgram(program, profile);
   assert.ok(profile.maskSeed >= 0 && profile.maskSeed <= 4294967295);
   let state = profile.maskSeed >>> 0;
-  const decoded = Array.from(bytes, b => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return b ^ (state & 255); });
+  let mstate = (profile.morphSeed || 0) >>> 0;
+  // v3.13.31: every byte now carries BOTH rolling chains.
+  const decoded = Array.from(bytes, b => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; mstate = (Math.imul(mstate, profile.morphA || 1664527) + (profile.morphC || 0)) >>> 0; return b ^ (state & 255) ^ (mstate & 255); });
   assert.equal(decoded[0], profile.opcode.PUSH_NUMBER);
   assert.equal(decoded[1], 1);
   assert.equal(decoded[2], 50);
@@ -126,7 +128,9 @@ test('VM compiler supports globals and property chains (v3.13.7)', () => {
   const profile = buildProfile(rng);
   const bytes = serializeProgram(program, profile);
   let state = profile.maskSeed >>> 0;
-  const decoded = Array.from(bytes, b => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return b ^ (state & 255); });
+  let mstate = (profile.morphSeed || 0) >>> 0;
+  // v3.13.31: every byte now carries BOTH rolling chains.
+  const decoded = Array.from(bytes, b => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; mstate = (Math.imul(mstate, profile.morphA || 1664527) + (profile.morphC || 0)) >>> 0; return b ^ (state & 255) ^ (mstate & 255); });
   assert.equal(decoded[0], profile.opcode.GET_GLOBAL);
   assert.equal(decoded[1], 1);
 });

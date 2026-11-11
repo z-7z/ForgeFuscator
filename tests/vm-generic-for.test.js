@@ -84,7 +84,7 @@ test('generalized iteration without a call still falls back', () => {
 test('generic for trace-resistant emission keeps the single-table property', () => {
   const source = 'local t = { q = 7 }\nfor k, v in pairs(t) do\nprint("tr", k, v)\nend';
   const emission = emitSeededVm(source, 'vm-forin-tr-locals', true);
-  assert.equal((emission.match(/\blocal\b/g) || []).length, 4, 'trace-resistant VM must keep exactly four locals');
+  assert.equal((emission.match(/\blocal\b/g) || []).length, 5, 'trace-resistant VM must keep exactly five locals (the v3.13.31 morph circuit adds one)');
 });
 
 test('generic for runs in trace-resistant builds', () => {

@@ -64,9 +64,10 @@ test('traceResistant VM keeps the interpreter state inside a single table', () =
   const profile = buildProfile(buildRng);
   const guarded = emitVmSource(serializeProgram(program, profile), profile, program.varCount, true);
   // v3.13.15/v3.13.16 added the scatter table and the mask circuit locals
-  // (npz, nmv) on top of the state table and the read function, so the
-  // trace-resistant interpreter declares exactly four locals.
-  assert.equal((guarded.match(/local /g) || []).length, 4);
+  // (npz, nmv) on top of the state table and the read function; v3.13.31
+  // adds the second morph circuit local, so the trace-resistant
+  // interpreter declares exactly five locals.
+  assert.equal((guarded.match(/local /g) || []).length, 5);
   const plainProfile = buildProfile(buildRng);
   const plain = emitVmSource(serializeProgram(program, plainProfile), plainProfile, program.varCount, false);
   assert.ok((plain.match(/local /g) || []).length > 6);
