@@ -276,7 +276,11 @@ test('VM bytecode ships scattered with decoys, never one blob (v3.13.15)', () =>
     // never ships as a single literal.
     const whole = '"' + Array.from(bytes, (b) => '\\' + String(b).padStart(3, '0')).join('') + '"';
     assert.ok(!lits.includes(whole), 'the whole program must never ship as one literal');
-    assert.ok(source.includes('table.concat'));
+    // v3.13.30: pieces are read byte-by-byte directly from the shuffled
+    // scatter table (per-piece affine mask + the rolling mask applied per
+    // read), so the masked program never materializes as one contiguous
+    // string in memory.
+    assert.ok(!source.includes('table.concat('), 'the program must never be reassembled into one contiguous string');
   }
 });
 
