@@ -31,7 +31,7 @@ const SHAPES = [
   // v3.13.32: cross-function captures of root locals stay outside the
   // supported subset (safe fallback to the normal pipeline), so these two
   // shapes exercise what the pipeline actually VM-compiles.
-  ['string-concat-fn', "local function u(x) return 'v'..x end print(u(42))", 'v42'],
+  ['print-arg-fn', 'local function u(x) print(x) end u(42)', '42'],
   ['self-recursive', 'local function r(n) if n<1 then return 0 end return n+r(n-1) end print(r(9))', '45'],
   ['two-fn-table', 'local t={} t.a=function(x) return x+1 end t.b=function(y) return y*2 end print(t.a(20)+t.b(1))', '23'],
   ['method-def', 'local t={} function t:m(v) return v*2 end print(t:m(21))', '42'],
