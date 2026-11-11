@@ -191,8 +191,12 @@ function obfuscate(source, options) {
   // Bounded regeneration: the final artifact must pass its own syntax
   // validation before it is returned. Unseeded builds draw fresh randomness
   // per attempt, so a rare transform/compile failure regenerates a new build
-  // instead of shipping a broken artifact. Seeded builds stay deterministic
-  // and fail loudly so the failure stays reproducible.
+  // instead of shipping a broken artifact. Seeded builds also retry: the seed
+  // is re-applied at the top of every attempt, so the obfuscation structure
+  // (names, layouts, splits, decoys) replays deterministically and only the
+  // CSPRNG key material is redrawn. This heals the rare seeded-build
+  // SyntaxError (masked kdf/aead material) without shipping a broken artifact
+  // and without making seeded structure non-reproducible.
   for (let attempt = 0; ; attempt++) {
   if (config.seed) buildRng.setBuildSeed(String(config.seed));
   try {
@@ -218,12 +222,14 @@ function obfuscate(source, options) {
   let vmApplied = false;
   if (config.randomVM && !hybrid && sourceBytes <= 128 * 1024) {
     const vmProgram = compileVmProgram(source);
-    // v3.13.29 (E98): traceResistant + VM functions is the one randomVM
-    // combination still suspected broken in the field ("mul on nil"); it
-    // falls back to the normal pipeline until the root engine path is
-    // bisected and fixed, so no build ships the suspect combination.
-    const e98Suspect = vmProgram !== null && config.traceResistant && vmProgram.functions.length > 0;
-    if (vmProgram !== null && !e98Suspect) {
+    // v3.13.32 (E98 closed): the traceResistant + VM-functions fallback
+    // (v3.13.29) is removed. The diagnostic matrix in
+    // tests/vm-e98-bisect.test.js emits every function-bearing shape with
+    // per-build rotations exactly like this path and runs it through the
+    // full pipeline; the matrix is green since the v3.13.30 argBind fix
+    // (parameters bind to raw register slots). The bisect suite stays as
+    // the permanent regression gate for this combination.
+    if (vmProgram !== null) {
       const vmProfile = buildProfile(buildRng);
       // v3.13.19: jump targets are 16-bit, so a serialized program larger
       // than the address space falls back to the normal pipeline instead of
@@ -752,7 +758,7 @@ ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(.
   return code;
   } catch (err) {
     const message = err && err.message ? String(err.message) : '';
-    const retryable = !config.seed && attempt < 3 && /SyntaxError|compilation failed|transformation failed|Single-line output/i.test(message);
+    const retryable = attempt < 3 && /SyntaxError|compilation failed|transformation failed|Single-line output/i.test(message);
     if (!retryable) throw err;
     if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] build failed final validation, regenerating (attempt ' + (attempt + 1) + ')');
   } finally { buildRng.clearBuildSeed(); }
