@@ -44,108 +44,56 @@ function emitSeededVm(source, seed, traceResistant) {
 // compiles through the existing function machinery with the implicit
 // 'self' parameter.
 test('method definition binds self and runs in the VM', () => {
-  assertRuns('local t = { tag = 7 }
-function t:show(x)
-print("m", self.tag, x)
-end
-t:show(3)', 'basic method', 'm\t7\t3');
+  assertRuns('local t = { tag = 7 }\nfunction t:show(x)\nprint("m", self.tag, x)\nend\nt:show(3)', 'basic method', 'm\t7\t3');
 });
 
 test('dot definition is a plain field function', () => {
-  assertRuns('local t = { }
-function t.twice(x)
-return x * 2
-end
-print("d", t.twice(21))', 'dot form', 'd\t42');
+  assertRuns('local t = { }\nfunction t.twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))', 'dot form', 'd\t42');
 });
 
 test('chained method definition stores into the nested table', () => {
-  assertRuns('local m = { box = {} }
-function m.box:add(v)
-self.sum = (self.sum or 0) + v
-end
-m.box:add(5)
-m.box:add(7)
-print("s", m.box.sum)', 'nested chain', 's\t12');
+  assertRuns('local m = { box = {} }\nfunction m.box:add(v)\nself.sum = (self.sum or 0) + v\nend\nm.box:add(5)\nm.box:add(7)\nprint("s", m.box.sum)', 'nested chain', 's\t12');
 });
 
 test('method with a numeric for loop runs in the VM', () => {
-  assertRuns('local t = {}
-function t:total(n)
-local s = 0
-for i = 1, n do
-s = s + i
-end
-return s
-end
-print("f", t:total(4))', 'loop body', 'f\t10');
+  assertRuns('local t = {}\nfunction t:total(n)\nlocal s = 0\nfor i = 1, n do\ns = s + i\nend\nreturn s\nend\nprint("f", t:total(4))', 'loop body', 'f\t10');
 });
 
 test('method calls another method through self', () => {
-  assertRuns('local t = {}
-function t:base()
-return 5
-end
-function t:wrap()
-return self:base() * 2
-end
-print("w", t:wrap())', 'self chain', 'w\t10');
+  assertRuns('local t = {}\nfunction t:base()\nreturn 5\nend\nfunction t:wrap()\nreturn self:base() * 2\nend\nprint("w", t:wrap())', 'self chain', 'w\t10');
 });
 
 test('method defined inside a VM function', () => {
-  assertRuns('local function make()
-local t = {}
-function t:v()
-return 9
-end
-return t
-end
-local obj = make()
-print("i", obj:v())', 'def inside fn', 'i\t9');
+  assertRuns('local function make()\nlocal t = {}\nfunction t:v()\nreturn 9\nend\nreturn t\nend\nlocal obj = make()\nprint("i", obj:v())', 'def inside fn', 'i\t9');
 });
 
 test('method with multiple parameters', () => {
-  assertRuns('local t = {}
-function t:sum2(a, b)
-return a + b
-end
-print("p", t:sum2(3, 4))', 'multi params', 'p\t7');
+  assertRuns('local t = {}\nfunction t:sum2(a, b)\nreturn a + b\nend\nprint("p", t:sum2(3, 4))', 'multi params', 'p\t7');
 });
 
 test('method bodies capturing parent locals still fall back', () => {
-  assert.equal(compileVmProgram('local x = 1
-function t:m() return x end'), null);
+  assert.equal(compileVmProgram('local x = 1\nfunction t:m() return x end'), null);
 });
 
 test('double colon chain still falls back', () => {
-  assert.equal(compileVmProgram('local t = {}
-function t:a:b() print(1) end'), null);
+  assert.equal(compileVmProgram('local t = {}\nfunction t:a:b() print(1) end'), null);
 });
 
 test('empty method body still falls back', () => {
-  assert.equal(compileVmProgram('local t = {}
-function t:m() end'), null);
+  assert.equal(compileVmProgram('local t = {}\nfunction t:m() end'), null);
 });
 
 test('method def trace-resistant emission keeps the single-table property', () => {
   // The outer chunk keeps its four locals; each VM function body adds one
   // nested emission (scatter table + mask circuit + state table + reader
   // + the local function wrapper), so one method definition totals nine.
-  const source = 'local t = { }
-function t:twice(x)
-return x * 2
-end
-print("d", t.twice(21))';
+  const source = 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
   const emission = emitSeededVm(source, 'vm-method-def-tr-locals', true);
   assert.equal((emission.match(/\blocal\b/g) || []).length, 9, 'trace-resistant VM must keep the interpreter state inside tables');
 });
 
 test('method defs run in trace-resistant builds', () => {
-  const source = 'local t = { }
-function t:twice(x)
-return x * 2
-end
-print("d", t.twice(21))';
+  const source = 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
   assert.notEqual(compileVmProgram(source), null);
   const code = obfuscate(source, { randomVM: true, traceResistant: true, seed: 'vm-method-def-tr' });
   const result = run(code);
@@ -154,10 +102,6 @@ print("d", t.twice(21))';
 });
 
 test('method def VM emission is deterministic under seed', () => {
-  const source = 'local t = { }
-function t:twice(x)
-return x * 2
-end
-print("d", t.twice(21))';
+  const source = 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
   assert.equal(emitSeededVm(source, 'vm-method-def-det'), emitSeededVm(source, 'vm-method-def-det'));
 });

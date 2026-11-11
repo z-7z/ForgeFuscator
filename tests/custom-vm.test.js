@@ -25,8 +25,7 @@ test('VM compiler rejects unsupported sources', () => {
   // repeat without a terminating until is still outside the subset
   assert.equal(compileVmProgram('repeat print(1)'), null);
   // v3.13.24 made method definitions a supported subset member
-  assert.notEqual(compileVmProgram('local t = {}
-function t:m() print(1) end'), null);
+  assert.notEqual(compileVmProgram('local t = {}\nfunction t:m() print(1) end'), null);
   // a double-colon chain is still outside the subset
   assert.equal(compileVmProgram('function t:a:b() print(1) end'), null);
   assert.equal(compileVmProgram('local x=1 local function f() return x end'), null);
