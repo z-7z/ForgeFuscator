@@ -957,6 +957,33 @@ function freshNames(count) {
 // of the program being emitted; funcOpts marks that this emission is itself a
 // function body ({paramCount}), which binds varargs into the register file and
 // returns through the RETURN opcode instead of falling off the end.
+// v3.13.26: the dispatch is a per-build randomized binary comparison tree
+// instead of a flat if/elseif chain. Real arms and decoy arms are sorted by
+// opcode and split at randomized midpoints, so each build exposes a unique
+// nested shape that cannot be pattern-matched statically like the old flat
+// chain. Decoy opcodes now carry verbatim copies of randomly chosen real
+// arms instead of a visible error, so a static analysis can no longer tell
+// a decoy from a real opcode by body shape or arm count. Semantics are
+// unchanged: every real opcode keeps exactly one arm, any other byte still
+// raises the same invalid-instruction error, and no new locals are declared,
+// so the trace-resistant locals-count invariants hold.
+function emitDispatchTree(readExpr, bodies, dispatch, profile) {
+  const items = [];
+  for (const op of dispatch) items.push({ code: profile.opcode[op], body: bodies[op] });
+  for (const decoy of profile.decoys) items.push({ code: decoy, body: bodies[dispatch[rng.randomInt(0, dispatch.length - 1)]] });
+  items.sort((a, b) => a.code - b.code);
+  const emitRange = (lo, hi) => {
+    if (hi - lo === 1) {
+      return 'if ' + readExpr + '==' + items[lo].code + ' then ' + items[lo].body + ' else error("E91: invalid VM instruction",0) end';
+    }
+    const window = Math.max(1, (hi - lo) >> 2);
+    const base = lo + ((hi - lo) >> 1);
+    const split = Math.max(lo + 1, Math.min(hi - 1, base + rng.randomInt(0, 2 * window + 1) - window));
+    return 'if ' + readExpr + '<=' + items[split - 1].code + ' then ' + emitRange(lo, split) + ' else ' + emitRange(split, hi) + ' end';
+  };
+  return emitRange(0, items.length);
+}
+
 function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts) {
   const defs = funcDefs || [];
   const names = freshNames((traceResistant ? 39 : 25) + defs.length);
@@ -1114,16 +1141,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     for (const op of Object.keys(symbols)) {
       bodies[op] = V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fst) + '[' + V(fs) + ']' + symbols[op] + V(fy);
     }
-    let chain = '';
-    let first = true;
-    for (const op of dispatch) {
-      chain += (first ? 'if ' : ' elseif ') + V(fo) + '==' + profile.opcode[op] + ' then ' + bodies[op];
-      first = false;
-    }
-    for (const decoy of profile.decoys) {
-      chain += ' elseif ' + V(fo) + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
-    }
-    chain += ' else error("E91: invalid VM instruction",0) end end return ' + V(frv);
+    const chain = emitDispatchTree(V(fo), bodies, dispatch, profile) + ' end return ' + V(frv);
     // v3.13.21: the state table is declared before the factories so a
     // self-recursive factory can read its closure from the register file
     // (nv.fv); the factory table is then assigned onto the state table.
@@ -1171,16 +1189,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (const op of Object.keys(symbols)) {
     bodies[op] = 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + nst + '[' + nsp + ']' + symbols[op] + ny;
   }
-  let chain = '';
-  let first = true;
-  for (const op of dispatch) {
-    chain += (first ? 'if ' : ' elseif ') + nop + '==' + profile.opcode[op] + ' then ' + bodies[op];
-    first = false;
-  }
-  for (const decoy of profile.decoys) {
-    chain += ' elseif ' + nop + '==' + decoy + ' then error("E90: invalid VM instruction",0)';
-  }
-  chain += ' else error("E91: invalid VM instruction",0) end end return ' + nrv;
+  const chain = emitDispatchTree(nop, bodies, dispatch, profile) + ' end return ' + nrv;
   const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
