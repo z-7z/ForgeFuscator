@@ -57,6 +57,15 @@ test('a real player name never triggers the banner', () => {
   assert.ok(!(r.stdout || '').includes('Dumper Detect'));
 });
 
+test('v3.13.34: dumperGuard leaves no plaintext guard fingerprints in the artifact', () => {
+  const builds = [obfuscate('print("dgfp")', { dumperGuard: true, seed: 'dgfp-a' }), obfuscate('print("dgfp")', { dumperGuard: true, seed: 'dgfp-b' }), obfuscate('print("dgfp")', { dumperGuard: true })];
+  for (const code of builds) {
+    for (const fingerprint of ['Dumper Detect', 'Your Dumper', 'LocalPlayer', 'Kaelthorne_7', 'Player4829']) {
+      assert.ok(!code.includes(fingerprint), 'artifact leaks guard fingerprint: ' + fingerprint);
+    }
+  }
+});
+
 test('v3.13.29 (E98): traceResistant + randomVM + VM functions falls back and runs', () => {
   const source = 'local f=function(a) return a*2 end print(f(21))';
   for (let k = 0; k < 3; k++) {
