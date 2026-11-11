@@ -977,7 +977,7 @@ function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen) {
   // static decoders into non-existent key material.
   for (const decoy of profile.decoys) {
     const base = bodies[dispatch[rng.randomInt(0, dispatch.length - 1)]];
-    items.push({ code: decoy, body: canaryGen ? base + ' ' + canaryGen() : base });
+    items.push({ code: decoy, body: canaryGen ? canaryGen() + ' ' + base : base });
   }
   items.sort((a, b) => a.code - b.code);
   const emitRange = (lo, hi) => {
