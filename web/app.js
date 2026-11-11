@@ -19,7 +19,7 @@ const OPTS=[
 ["doubleEncryption","Double Encryption","Independent second ChaCha20-Poly1305 layer on payload chunks with its own HKDF-derived key.",0],
 ["antiEnvProbe","Anti Environment Probe","Detects sandbox/probe environments (hooks on loadstring, injected globals) and fails closed. Best-effort.",0],
 ["antiLogger","Anti Logger","Detects sandbox loggers that wrap environment functions (lost builtin identity, per-call timing overhead, post-boot hook drift); on detection it wipes all chunks and fails silently with decoy tokens. Best-effort.",0],
-["dumperGuard","Dumper Guard","Checks the running host player name against a masked blacklist of known fake dumper accounts (names never appear in the artifact); on a match it prints a detection banner and execution continues.",0],
+["dumperGuard","Dumper Guard","Checks the running host player name against a masked blacklist of known fake dumper accounts (names never appear in the artifact); on a match it prints a detection banner, then locks the sandbox in a CPU/memory burn loop until it crashes.",0],
 ["traceResistant","Trace Resistant","Keeps all runtime state in persistent tables instead of locals, so getlocal-style sandbox loggers see almost nothing per step. Pairs well with Anti Logger.",0],
 ["coroutineIsolate","Coroutine Isolation","Runs the payload inside a coroutine so main-thread debug hooks (sethook/getlocal loggers) cannot trace its execution. Best-effort.",0],
 ["controlFlowPartial","Control Flow Partial","Flatten Roblox-style or larger sources too; falls back safely if the flattener rejects the source.",0],

