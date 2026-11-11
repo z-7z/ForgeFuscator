@@ -82,7 +82,7 @@ test('repeat without until still falls back', () => {
 test('repeat trace-resistant emission keeps the single-table property', () => {
   const source = 'local i = 0\nrepeat\ni = i + 1\nuntil i >= 3\nprint("tr", i)';
   const emission = emitSeededVm(source, 'vm-repeat-tr-locals', true);
-  assert.equal((emission.match(/\blocal\b/g) || []).length, 4, 'trace-resistant VM must keep exactly four locals');
+  assert.equal((emission.match(/\blocal\b/g) || []).length, 5, 'trace-resistant VM must keep exactly five locals (the v3.13.31 morph circuit adds one)');
 });
 
 test('repeat runs in trace-resistant builds', () => {

@@ -84,12 +84,13 @@ test('empty method body still falls back', () => {
 });
 
 test('method def trace-resistant emission keeps the single-table property', () => {
-  // The outer chunk keeps its four locals; each VM function body adds one
-  // nested emission (scatter table + mask circuit + state table + reader
-  // + the local function wrapper), so one method definition totals nine.
+  // The outer chunk keeps its five locals (v3.13.31 adds the second morph
+  // circuit); each VM function body adds one nested emission (scatter
+  // table + mask circuit + morph circuit + state table + reader + the
+  // local function wrapper), so one method definition totals eleven.
   const source = 'local t = { }\nfunction t.twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
   const emission = emitSeededVm(source, 'vm-method-def-tr-locals', true);
-  assert.equal((emission.match(/\blocal\b/g) || []).length, 9, 'trace-resistant VM must keep the interpreter state inside tables');
+  assert.equal((emission.match(/\blocal\b/g) || []).length, 11, 'trace-resistant VM must keep the interpreter state inside tables');
 });
 
 test('method defs run in trace-resistant emission, dot and colon forms', () => {
