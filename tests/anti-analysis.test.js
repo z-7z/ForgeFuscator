@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { obfuscate } = require('../index');
+const { obfuscate, RIGHTS_WATERMARK } = require('../index');
 const { normalizeOptions } = require('../server/core/options');
 const { compile } = require('../server/core/compiler');
 const { generateKeyCircuit, evaluateCircuit, emitCircuitSource } = require('../server/core/key-circuit');
@@ -74,7 +74,11 @@ test('antiConstant combined with compact and robloxMode works', () => {
 });
 test('tampered sealed output fails to run', () => {
   const code = obfuscate('print("tamper-check")');
-  const corrupted = code.replace(/[a-zA-Z0-9]{12}/, 'XXXXXXXXXXXX');
+  // v3.13.33: tamper must target the sealed bootstrap, not the rights
+  // watermark that now opens every artifact.
+  const corrupted = code.startsWith(RIGHTS_WATERMARK)
+    ? RIGHTS_WATERMARK + code.slice(RIGHTS_WATERMARK.length).replace(/[a-zA-Z0-9]{12}/, 'XXXXXXXXXXXX')
+    : code.replace(/[a-zA-Z0-9]{12}/, 'XXXXXXXXXXXX');
   assert.notEqual(corrupted, code);
   const result = run(corrupted);
   assert.notEqual(result.status, 0);

@@ -770,4 +770,4 @@ ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(.
   } finally { buildRng.clearBuildSeed(); }
   }
 }
-module.exports = { obfuscate, controlFlowEligible };
+module.exports = { obfuscate, controlFlowEligible, RIGHTS_WATERMARK };
