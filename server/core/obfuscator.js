@@ -191,8 +191,12 @@ function obfuscate(source, options) {
   // Bounded regeneration: the final artifact must pass its own syntax
   // validation before it is returned. Unseeded builds draw fresh randomness
   // per attempt, so a rare transform/compile failure regenerates a new build
-  // instead of shipping a broken artifact. Seeded builds stay deterministic
-  // and fail loudly so the failure stays reproducible.
+  // instead of shipping a broken artifact. Seeded builds also retry: the seed
+  // is re-applied at the top of every attempt, so the obfuscation structure
+  // (names, layouts, splits, decoys) replays deterministically and only the
+  // CSPRNG key material is redrawn. This heals the rare seeded-build
+  // SyntaxError (masked kdf/aead material) without shipping a broken artifact
+  // and without making seeded structure non-reproducible.
   for (let attempt = 0; ; attempt++) {
   if (config.seed) buildRng.setBuildSeed(String(config.seed));
   try {
@@ -754,7 +758,7 @@ ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(.
   return code;
   } catch (err) {
     const message = err && err.message ? String(err.message) : '';
-    const retryable = !config.seed && attempt < 3 && /SyntaxError|compilation failed|transformation failed|Single-line output/i.test(message);
+    const retryable = attempt < 3 && /SyntaxError|compilation failed|transformation failed|Single-line output/i.test(message);
     if (!retryable) throw err;
     if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] build failed final validation, regenerating (attempt ' + (attempt + 1) + ')');
   } finally { buildRng.clearBuildSeed(); }
