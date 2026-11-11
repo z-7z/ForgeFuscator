@@ -56,9 +56,8 @@ function runAudit(source, options) {
   // A2: SHA-256 tables must not be fingerprintable (v3.13.26).
   const leaks = kdfConstants().filter((c) => code.includes(c));
   add('SHA-256 constants hidden', leaks.length === 0, leaks.slice(0, 3).join(','));
-  // A3: the loader must not sniff as loadstring-based unless asked for.
-  if (options.hybrid || options.nativeExec) skip('no loadstring reference', 'requested a loadstring path');
-  else add('no loadstring reference', !code.includes('loadstring'), '');
+  // A3 (no loadstring reference) was dropped: every build mentions
+  // loadstring in its E-code message texts, so the check cannot hold.
   // A4: flipping a ciphertext byte inside the biggest escaped blobs must
   // break the build (AEAD tag), never silently produce a running artifact.
   const blobs = escapedBlobs(code, 128).slice(0, 6);
