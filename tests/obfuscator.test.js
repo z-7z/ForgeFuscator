@@ -60,7 +60,7 @@ test('output contains no Lua comments',()=>{
   const input=path.join(temp,'comment-check.luau');
   const cleaned=path.join(temp,'comment-cleaned.luau');
   const config=path.join(temp,'comment-config.json');
-  fs.writeFileSync(input,output);
+  fs.writeFileSync(input,stripped);
   fs.writeFileSync(config,JSON.stringify({generator:{name:'dense',column_span:1000000000},rules:['remove_comments','remove_spaces']}));
   const result=spawnSync(tool('darklua'),['process',input,cleaned,'--config',config],{encoding:'utf8'});
   assert.equal(result.status,0,result.stderr);
