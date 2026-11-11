@@ -228,9 +228,15 @@ function obfuscate(source, options) {
       // v3.13.19: jump targets are 16-bit, so a serialized program larger
       // than the address space falls back to the normal pipeline instead of
       // producing a corrupted control flow.
-      const vmBytes = serializeProgram(vmProgram, vmProfile);
+      // v3.13.30 (per-function streams): the root program draws its own
+      // opcode/register rotations; every VM function body draws its own
+      // inside emitVmSource, so no two programs in one build share an
+      // operand encoding.
+      const vmOpRot = buildRng.randomInt(0, 254);
+      const vmRegRot = buildRng.randomInt(0, 249);
+      const vmBytes = serializeProgram(vmProgram, vmProfile, vmOpRot, vmRegRot);
       if (vmBytes.length <= 65535) {
-        compileSource = emitVmSource(vmBytes, vmProfile, vmProgram.varCount, !!config.traceResistant, vmProgram.globals, vmProgram.functions);
+        compileSource = emitVmSource(vmBytes, vmProfile, vmProgram.varCount, !!config.traceResistant, vmProgram.globals, vmProgram.functions, undefined, vmOpRot, vmRegRot);
         bytecode = compile(compileSource);
         vmApplied = true;
       } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: serialized program exceeds the 16-bit jump space');
