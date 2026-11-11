@@ -10,12 +10,12 @@ const { tool } = require('../server/core/tools');
 const NL = String.fromCharCode(10);
 const BANNER = '-- ForgeFuscator ( Your Dumper Detect [ v1.0 ] )';
 
-function run(source) {
+function run(source, timeout) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dumper-guard-'));
   try {
     const file = path.join(directory, 'main.luau');
     fs.writeFileSync(file, source);
-    return spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
+    return spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: timeout || 120000, maxBuffer: 4 * 1024 * 1024 });
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 }
 
@@ -36,14 +36,15 @@ test('dumper accounts never ship as plaintext and quiet hosts stay quiet', () =>
   assert.ok(!(r.stdout || '').includes('Dumper Detect'));
 });
 
-test('known dumper accounts trigger the detection banner', () => {
+test('known dumper accounts get the banner and crash the sandbox', () => {
   for (const name of ['Kaelthorne_7', 'Player4829']) {
     const code = obfuscate('print("payload")', { dumperGuard: true });
     const stub = 'local game={Players={LocalPlayer={Name="' + name + '"}}}' + NL;
-    const r = run(stub + code);
-    assert.equal(r.status, 0, name + ': ' + (r.stderr || '').slice(0, 300));
+    const r = run(stub + code, 4000);
     assert.ok((r.stdout || '').includes(BANNER), name + ': banner missing');
-    assert.ok((r.stdout || '').includes('payload'));
+    assert.ok(!(r.stdout || '').includes('payload'), name + ': payload must never run for a dumper');
+    const crashed = r.status === null || r.status !== 0 || r.signal || r.error;
+    assert.ok(crashed, name + ': sabotage loop must not let the sandbox exit cleanly');
   }
 });
 
