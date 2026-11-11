@@ -601,12 +601,46 @@ end` : '';
   // so the blacklist is invisible to static analysis.
   // v3.13.29.2: a match prints the detection banner and then sabotages the
   // dumper environment - an unbounded random-buffer loop burns CPU while a
-  // growing junk table eats memory, so the sandbox freezes, hits the script
-  // timeout kill or dies out of memory. The payload never executes for a
-  // dumper host, and normal players are untouched (the loop only starts on
-  // a masked blacklist match, which cannot false-positive on other names).
+  // growing junk table eats memory, so the sandbox freezes, hits the
+  // script timeout kill or dies out of memory. The payload never executes
+  // for a dumper host, and normal players are untouched (the loop only
+  // starts on a masked blacklist match, which cannot false-positive).
+  // v3.13.34 (stealth): the guard itself still carried plaintext
+  // fingerprints - the banner literal, the Players/LocalPlayer/Name
+  // property path and the fixed dg-prefixed identifiers. All three are
+  // now per-build: every guard string ships as an LCG-masked byte table
+  // rebuilt at runtime (the same technique as the account masks), and the
+  // identifiers are random names drawn against the globals the bootstrap
+  // uses, so a static analysis cannot even see that a name check exists.
   const dumperGuard = config.dumperGuard ? (() => {
-    const banner = '-- ForgeFuscator ( Your Dumper Detect [ v1.0 ] )';
+    const takenNames = new Set(['game','print','pcall','error','type','string','bit32','buffer','os','tick','table','math','setmetatable','getfenv','setfenv','loadstring','workspace','task','coroutine','tostring','tonumber','select','next','pairs','ipairs','_G','rawget','rawequal','assert']);
+    const guardName = () => {
+      for (;;) {
+        let nm = String.fromCharCode(97 + (buildRng.randomBytes(1)[0] % 26));
+        const nmLen = 4 + (buildRng.randomBytes(1)[0] % 3);
+        for (let i = 1; i < nmLen; i++) {
+          const nb = buildRng.randomBytes(1)[0];
+          nm += String.fromCharCode(nb % 2 === 0 ? 97 + (nb % 26) : 48 + (nb % 10));
+        }
+        if (!LUAU_KEYWORDS.has(nm) && !takenNames.has(nm)) { takenNames.add(nm); return nm; }
+      }
+    };
+    // Per-build masked string: ships only the masked byte table plus the
+    // LCG parameters; the runtime rebuilds the exact text before use.
+    const maskGuardText = (text) => {
+      const mSeed = buildRng.randomBytes(4).readUInt32LE(0);
+      const mMulA = 1 + 2 * buildRng.randomInt(0, 524287);
+      const mAddC = buildRng.randomBytes(4).readUInt32LE(0);
+      let mSt = mSeed;
+      const mBytes = Array.from(Buffer.from(text, 'utf8'), (b) => { mSt = (mSt * mMulA + mAddC) % 4294967296; return (b ^ mSt) >>> 0; });
+      const mArr = guardName(), mOut = guardName(), mChain = guardName(), mIdx = guardName();
+      return { varName: mOut, code: 'local ' + mArr + '={' + mBytes.join(',') + '} local ' + mOut + '="" local ' + mChain + '=' + mSeed + ' for ' + mIdx + '=1,' + mBytes.length + ' do ' + mChain + '=(' + mChain + '*' + mMulA + '+' + mAddC + ')%4294967296 ' + mOut + '=' + mOut + '..string.char(bit32.bxor(' + mArr + '[' + mIdx + '],' + mChain + ')) end' };
+    };
+    const bannerText = '-- ForgeFuscator ( Your Dumper Detect [ v1.0 ] )';
+    const propPlayers = maskGuardText('Players');
+    const propLocalPlayer = maskGuardText('LocalPlayer');
+    const propName = maskGuardText('Name');
+    const okVar = guardName(), hostVar = guardName(), bytesVar = guardName();
     const blocks = ['Kaelthorne_7', 'Player4829'].map((account) => {
       const seed = buildRng.randomBytes(4).readUInt32LE(0);
       const mulA = 1 + 2 * buildRng.randomInt(0, 524287);
@@ -619,10 +653,12 @@ end` : '';
       const crashMulA = 1 + 2 * buildRng.randomInt(0, 524287);
       const crashAddC = buildRng.randomBytes(4).readUInt32LE(0);
       const crashJunk = 24 + buildRng.randomInt(0, 40);
-      const step = 'dgw=(dgw*' + crashMulA + '+' + crashAddC + ')%4294967296';
-      return 'if #dgb==' + masked.length + ' then local dgs=' + seed + ' local dgq=true local dgm={' + masked.join(',') + '} for dgi=1,#dgb do dgs=(dgs*' + mulA + '+' + addC + ')%4294967296 if bit32.bxor(dgb[dgi],dgs)~=dgm[dgi] then dgq=false break end end if dgq then print(' + JSON.stringify(banner) + ') local dgw=' + crashSeed + ' local dgh={} while true do ' + step + ' dgh[#dgh+1]=string.char(dgw%256,dgw%97+1) for dgk=1,' + crashJunk + ' do ' + step + ' dgh[#dgh+1]=bit32.bxor(dgw,dgk) end end end end';
+      const sVar = guardName(), qVar = guardName(), mVar = guardName(), iVar = guardName(), wVar = guardName(), hVar = guardName(), kVar = guardName();
+      const crashStep = wVar + '=(' + wVar + '*' + crashMulA + '+' + crashAddC + ')%4294967296';
+      const bannerMask = maskGuardText(bannerText);
+      return 'if #' + bytesVar + '==' + masked.length + ' then local ' + sVar + '=' + seed + ' local ' + qVar + '=true local ' + mVar + '={' + masked.join(',') + '} for ' + iVar + '=1,#' + bytesVar + ' do ' + sVar + '=(' + sVar + '*' + mulA + '+' + addC + ')%4294967296 if bit32.bxor(' + bytesVar + '[' + iVar + '],' + sVar + ')~=' + mVar + '[' + iVar + '] then ' + qVar + '=false break end end if ' + qVar + ' then ' + bannerMask.code + ' print(' + bannerMask.varName + ') local ' + wVar + '=' + crashSeed + ' local ' + hVar + '={} while true do ' + crashStep + ' ' + hVar + '[#' + hVar + '+1]=string.char(' + wVar + '%256,' + wVar + '%97+1) for ' + kVar + '=1,' + crashJunk + ' do ' + crashStep + ' ' + hVar + '[#' + hVar + '+1]=bit32.bxor(' + wVar + ',' + kVar + ') end end end end';
     }).join(' ');
-    return 'local dgok,dgname=pcall(function() return game.Players.LocalPlayer.Name end) if dgok and type(dgname)=="string" then local dgb={string.byte(dgname,1,#dgname)} ' + blocks + ' end';
+    return propPlayers.code + ' ' + propLocalPlayer.code + ' ' + propName.code + ' local ' + okVar + ',' + hostVar + '=pcall(function() return game[' + propPlayers.varName + '][' + propLocalPlayer.varName + '][' + propName.varName + '] end) if ' + okVar + ' and type(' + hostVar + ')==\"string\" then local ' + bytesVar + '={string.byte(' + hostVar + ',1,#' + hostVar + ')} ' + blocks + ' end';
   })() : '';
   // v3.13.11 (memory wipe): full teardown right before the entry closure
   // runs — engine, settings, derived key, AEAD decoder, KDF, bootstrap key
