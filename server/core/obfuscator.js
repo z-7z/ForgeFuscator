@@ -222,7 +222,11 @@ function obfuscate(source, options) {
     // combination still suspected broken in the field ("mul on nil"); it
     // falls back to the normal pipeline until the root engine path is
     // bisected and fixed, so no build ships the suspect combination.
-    const e98Suspect = vmProgram !== null && config.traceResistant && vmProgram.functions.length > 0;
+    // v3.13.32 (E98 bisect): the fallback stays the default for shipped
+    // builds; the diagnostic bisect suite opts out through this environment
+    // flag so CI can exercise the real traceResistant + VM-functions path
+    // and report exactly which shapes fail.
+    const e98Suspect = vmProgram !== null && config.traceResistant && vmProgram.functions.length > 0 && process.env.OBFUSCATOR_E98_BISECT !== '1';
     if (vmProgram !== null && !e98Suspect) {
       const vmProfile = buildProfile(buildRng);
       // v3.13.19: jump targets are 16-bit, so a serialized program larger
