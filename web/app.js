@@ -17,6 +17,8 @@ const OPTS=[
 ["randomVM","Random VM","Recompiles supported scripts into a per-build randomized bytecode VM: shuffled opcodes, masked instruction encoding, random register file and dispatch order.",0],
 ["nativeExec","Native Exec","Loads the payload via the host loadstring: original Luau speed; encryption unchanged, but weaker anti-dump than the custom VM.",0],
 ["doubleEncryption","Double Encryption","Independent second ChaCha20-Poly1305 layer on payload chunks with its own HKDF-derived key.",0],
+["tripleEncryption","Triple Encryption","Third ChaCha20-Poly1305 layer with its own HKDF-derived key; the payload key exists only as the runtime XOR of two shares. Part of Max protection.",0],
+["integrityHmac","Integrity HMAC","Sealed integrity chunk that verifies the bootstrap state, envelope order and budget at runtime; a patched artifact aborts before the payload runs.",0],
 ["antiEnvProbe","Anti Environment Probe","Detects sandbox/probe environments (hooks on loadstring, injected globals) and fails closed. Best-effort.",0],
 ["antiLogger","Anti Logger","Detects sandbox loggers that wrap environment functions (lost builtin identity, per-call timing overhead, post-boot hook drift); on detection it wipes all chunks and fails silently with decoy tokens. Best-effort.",0],
 ["dumperGuard","Dumper Guard","Checks the running host player name against a masked blacklist of known fake dumper accounts (names never appear in the artifact); on a match it prints a detection banner, then locks the sandbox in a CPU/memory burn loop until it crashes.",0],
@@ -109,12 +111,12 @@ function apiOptions(){
     // "Request failed" (same class of bug as v3.12.1). Forward only real option
     // names; aliases are mapped, unknown keys are dropped.
     const alias={vmFieldRenaming:"renameVM",encryptedVm:"hideVM",hybridMode:"hybrid"};
-    const real=new Set(["antiTamper","antiHook","renameVM","hideVM","hybrid","controlFlow","runtimeStateChain","lazyRegions","sensitiveProfiles","runtimeLease","robloxMode","compact","antiDumper","antiConstant","compress","decoys","bogusFlow","stringSplit","controlFlowPartial","randomVM","doubleEncryption","antiEnvProbe","antiLogger","traceResistant","coroutineIsolate","nativeExec","dumperGuard"]);
+    const real=new Set(["antiTamper","antiHook","renameVM","hideVM","hybrid","controlFlow","runtimeStateChain","lazyRegions","sensitiveProfiles","runtimeLease","robloxMode","compact","antiDumper","antiConstant","compress","decoys","bogusFlow","stringSplit","controlFlowPartial","randomVM","doubleEncryption","antiEnvProbe","antiLogger","traceResistant","coroutineIsolate","nativeExec","dumperGuard","tripleEncryption","integrityHmac"]);
     const explicit={protection:S.protection};
     for(const k of Object.keys(o)){const rk=alias[k]||k;if(real.has(rk))explicit[rk]=o[k]!==undefined?!!o[k]:false;}
     return explicit;
   }
-  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,antiLogger:!!o.antiLogger,traceResistant:!!o.traceResistant,coroutineIsolate:!!o.coroutineIsolate,nativeExec:!!o.nativeExec,dumperGuard:!!o.dumperGuard};
+  return {antiTamper:!!o.antiTamper,antiHook:!!o.antiHook,renameVM:!!o.vmFieldRenaming,hideVM:!!o.encryptedVm,hybrid:!!o.hybridMode,controlFlow:!!o.controlFlow,runtimeStateChain:o.runtimeStateChain!==false,lazyRegions:o.lazyRegions!==false,sensitiveProfiles:!!o.sensitiveProfiles,runtimeLease:!!o.runtimeLease,robloxMode:!!o.robloxMode,compact:!!o.compact,antiDumper:!!o.antiDumper,antiConstant:!!o.antiConstant,compress:!!o.compress,decoys:!!o.decoys,bogusFlow:!!o.bogusFlow,stringSplit:!!o.stringSplit,controlFlowPartial:!!o.controlFlowPartial,randomVM:!!o.randomVM,doubleEncryption:!!o.doubleEncryption,antiEnvProbe:!!o.antiEnvProbe,antiLogger:!!o.antiLogger,traceResistant:!!o.traceResistant,coroutineIsolate:!!o.coroutineIsolate,nativeExec:!!o.nativeExec,dumperGuard:!!o.dumperGuard,tripleEncryption:!!o.tripleEncryption,integrityHmac:!!o.integrityHmac};
 }
 function renderStats(ms){
   let el=document.getElementById("outStats");
@@ -176,7 +178,7 @@ $("#searchResults").onclick=e=>{const li=e.target.closest("li[data-id]");if(li)o
 $("#obfOptions").innerHTML=OPTS.map(([k,l,t,w])=>{const checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions");return `<label class="row" title="${t}"><span>${l}${w?"<em>May need a native adapter</em>":""}</span><input type="checkbox" class="sw" data-opt="${k}"${checked?" checked":""}></label>`}).join("");
 $("#obfOptions").onchange=e=>{S.opts[e.target.dataset.opt]=e.target.checked;persist()};
 
-const WEB_PRESETS={balanced:{compact:true,compress:true,antiDumper:true,antiConstant:true,controlFlow:true},max:{controlFlow:true,antiHook:true,antiDumper:true,antiConstant:true,sensitiveProfiles:true,decoys:true,bogusFlow:true,stringSplit:true,controlFlowPartial:true,compact:true,compress:true,antiLogger:true,traceResistant:true,coroutineIsolate:true,dumperGuard:true},roblox:{robloxMode:true,antiDumper:true,antiConstant:true,decoys:true,compact:true,compress:true,dumperGuard:true}};
+const WEB_PRESETS={balanced:{controlFlow:true,antiDumper:true,antiConstant:true,compact:true,compress:true,antiEnvProbe:true},max:{controlFlow:true,controlFlowPartial:true,antiHook:true,antiDumper:true,antiConstant:true,stringSplit:true,sensitiveProfiles:true,decoys:true,bogusFlow:true,compact:true,compress:true,antiLogger:true,traceResistant:true,coroutineIsolate:true,antiEnvProbe:true,randomVM:true,doubleEncryption:true,tripleEncryption:true,dumperGuard:true},roblox:{robloxMode:true,antiDumper:true,antiConstant:true,decoys:true,compact:true,compress:true,antiEnvProbe:true,dumperGuard:true}};
 function refreshOptBoxes(){$$("#obfOptions .sw").forEach(el=>{const k=el.dataset.opt;el.checked=S.opts[k]!==undefined?S.opts[k]:(k==="runtimeStateChain"||k==="lazyRegions")})}
 const presetRow=document.createElement("div");
 presetRow.style.cssText="padding:10px 0 0";

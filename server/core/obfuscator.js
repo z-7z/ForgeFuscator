@@ -22,6 +22,12 @@ const { compressBytes, emitInflateSource } = require('./compress');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+// v3.13.33 (rights watermark): every obfuscated artifact opens with the
+// ForgeFuscator banner statement. It is prepended AFTER darklua processing
+// so it ships verbatim as readable text; it is plain Luau (a long-bracket
+// string statement) and passes the same compile validation as the rest of
+// the artifact. Rule 1 untouched: it touches no key material or cipher.
+const RIGHTS_WATERMARK = "([[Protected by ForgeFuscator [v1.0] ]]):gsub('.+', (function(a) _G = a; end));";
 const DEBUG_RUNTIME_ERRORS = process.env.OBFUSCATOR_DEBUG === '1';
 const LUAU_KEYWORDS = new Set(['and', 'break', 'continue', 'do', 'else', 'elseif', 'end', 'export', 'false', 'for', 'function', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while']);
 const LUAU_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[(=*)\[[\s\S]*?\]\1\]|[A-Za-z_][A-Za-z0-9_]*/g;
@@ -752,7 +758,7 @@ ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(.
   // Re-encoding strings after envelope expressions are emitted would add nested
   // chain calls whose runtime order differs from the encoding order.
   const wrapper = body;
-  const code = transform(wrapper);
+  const code = RIGHTS_WATERMARK + transform(wrapper);
   if (/[\r\n]/.test(code)) throw new Error('Single-line output validation failed.');
   compile(code);
   return code;
@@ -764,4 +770,4 @@ ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(.
   } finally { buildRng.clearBuildSeed(); }
   }
 }
-module.exports = { obfuscate, controlFlowEligible };
+module.exports = { obfuscate, controlFlowEligible, RIGHTS_WATERMARK };

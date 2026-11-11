@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { obfuscate, compile } = require('../index');
+const { obfuscate, compile, RIGHTS_WATERMARK } = require('../index');
 const { tool } = require('../server/core/tools');
 const cases = [
   ['types-generics-interpolation-continue', 'type Pair<T> = {value:T}; local function identity<T>(value:T):T return value end; local sum:number=0; for _,n in {1,2,3,4} do if n==2 then continue end sum+=n end; local p:Pair<number> = {value=identity(sum)}; print(`sum={p.value}:{if p.value==8 then "yes" else "no"}`)', 'sum=8:yes\n'],
@@ -54,12 +54,20 @@ test('returned module preserves nil positions',()=>{
 });
 test('output contains no Lua comments',()=>{
   const output=obfuscate('local n=9//2; print(n)');
+  // v3.13.33: the rights watermark intentionally uses a long-bracket string
+  // that darklua normalizes, so idempotency is asserted on the payload part.
+  const stripped=output.startsWith(RIGHTS_WATERMARK)?output.slice(RIGHTS_WATERMARK.length):output;
   const input=path.join(temp,'comment-check.luau');
   const cleaned=path.join(temp,'comment-cleaned.luau');
   const config=path.join(temp,'comment-config.json');
-  fs.writeFileSync(input,output);
+  fs.writeFileSync(input,stripped);
   fs.writeFileSync(config,JSON.stringify({generator:{name:'dense',column_span:1000000000},rules:['remove_comments','remove_spaces']}));
   const result=spawnSync(tool('darklua'),['process',input,cleaned,'--config',config],{encoding:'utf8'});
   assert.equal(result.status,0,result.stderr);
-  assert.equal(fs.readFileSync(cleaned,'utf8'),output);
+  assert.equal(fs.readFileSync(cleaned,'utf8'),stripped);
+});
+test('artifact opens with the ForgeFuscator rights watermark',()=>{
+  const output=obfuscate('print(1)');
+  assert.ok(output.startsWith(RIGHTS_WATERMARK),'artifact must open with the rights watermark');
+  assert.equal(run(output,'rights-watermark'),'1\n');
 });

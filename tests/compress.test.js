@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { obfuscate } = require('../index');
+const { obfuscate, RIGHTS_WATERMARK } = require('../index');
 const { normalizeOptions } = require('../server/core/options');
 const { compressBytes, inflateBytes } = require('../server/core/compress');
 const { tool } = require('../server/core/tools');
@@ -72,7 +72,11 @@ test('compression with robloxMode and compact still runs', () => {
 test('tampering with a compressed build still fails', () => {
   const src = 'print("tamper compress")';
   const code = obfuscate(src, { compress: true });
-  const tampered = code.replace(/[a-zA-Z0-9]{12}/, 'XXXXXXXXXXXX');
+  // v3.13.33: tamper must target the sealed bootstrap, not the rights
+  // watermark that now opens every artifact.
+  const tampered = code.startsWith(RIGHTS_WATERMARK)
+    ? RIGHTS_WATERMARK + code.slice(RIGHTS_WATERMARK.length).replace(/[a-zA-Z0-9]{12}/, 'XXXXXXXXXXXX')
+    : code.replace(/[a-zA-Z0-9]{12}/, 'XXXXXXXXXXXX');
   assert.notEqual(tampered, code);
   const result = run(tampered);
   assert.notEqual(result.status, 0);
