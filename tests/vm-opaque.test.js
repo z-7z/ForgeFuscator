@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { tool } = require('../server/core/tools');
 const { obfuscate } = require('../index');
 const { compileVmProgram, buildProfile, serializeProgram, emitVmSource, OPS } = require('../server/core/custom-vm');
 const buildRng = require('../server/core/rng');
@@ -17,7 +18,7 @@ function runLuau(code) {
   const file = path.join(dir, 'run.luau');
   fs.writeFileSync(file, code);
   try {
-    return spawnSync('luau', [file], { encoding: 'utf8', timeout: 120000 });
+    return spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 120000 });
   } finally {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
   }
