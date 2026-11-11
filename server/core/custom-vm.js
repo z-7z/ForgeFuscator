@@ -1038,7 +1038,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // v3.13.31: emitted morph-chain constants (string fragments spliced into
   // the generated Luau); fallbacks keep hand-built profiles consistent with
   // serializeProgram.
-  const MA = '(profile.morphA||1664527)', MC = '(profile.morphC||0)';
+  const MA = String(profile.morphA || 1664527), MC = String(profile.morphC || 0);
   const names = freshNames((traceResistant ? 40 : 27) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
