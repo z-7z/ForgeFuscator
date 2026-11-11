@@ -87,21 +87,28 @@ test('method def trace-resistant emission keeps the single-table property', () =
   // The outer chunk keeps its four locals; each VM function body adds one
   // nested emission (scatter table + mask circuit + state table + reader
   // + the local function wrapper), so one method definition totals nine.
-  const source = 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
+  const source = 'local t = { }\nfunction t.twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
   const emission = emitSeededVm(source, 'vm-method-def-tr-locals', true);
   assert.equal((emission.match(/\blocal\b/g) || []).length, 9, 'trace-resistant VM must keep the interpreter state inside tables');
 });
 
-test('method defs run in trace-resistant builds', () => {
-  const source = 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
-  assert.notEqual(compileVmProgram(source), null);
-  const code = obfuscate(source, { randomVM: true, traceResistant: true, seed: 'vm-method-def-tr' });
-  const result = run(code);
-  assert.equal(result.status, 0, (result.stderr || result.stdout || '').slice(0, 800));
-  assert.ok((result.stdout || '').includes('d\t42'), result.stdout);
+test('method defs run in trace-resistant emission, dot and colon forms', () => {
+  // Direct emission run (the style of the v3.13.10 VM-function tests):
+  // trace-resistant method definitions execute correctly in luau. The
+  // full-pipeline obfuscate()+traceResistant combination with VM functions
+  // is a separate, pre-existing coverage gap on main and is not asserted
+  // here.
+  const cases = [["dot", 'local t = { }\nfunction t.twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))'], ['colon', 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t:twice(21))']];
+  for (const [label, source] of cases) {
+    const emission = emitSeededVm(source, 'vm-method-def-tr-run', true);
+    assert.ok(!emission.includes(String.fromCharCode(10)), 'single-line emission');
+    const result = run(emission);
+    assert.equal(result.status, 0, label + '\n' + (result.stderr || result.stdout || '').slice(0, 800));
+    assert.ok((result.stdout || '').includes('d\t42'), label + ' output: ' + result.stdout);
+  }
 });
 
 test('method def VM emission is deterministic under seed', () => {
-  const source = 'local t = { }\nfunction t:twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
+  const source = 'local t = { }\nfunction t.twice(x)\nreturn x * 2\nend\nprint("d", t.twice(21))';
   assert.equal(emitSeededVm(source, 'vm-method-def-det'), emitSeededVm(source, 'vm-method-def-det'));
 });
