@@ -133,12 +133,15 @@ function compileVmProgram(source) {
   // compiled to its own instruction stream; the emitted source later wraps
   // it in a real closure running a nested interpreter, so VM functions are
   // indistinguishable from host functions on the value stack.
-  function parseFunctionLiteral(selfName) {
+  function parseFunctionLiteral(selfName, opts) {
     if (S.failed) return;
-    S.p++; // 'function'
+    // v3.13.24: opts carries method-definition context. kwConsumed marks
+    // that the statement handler already ate the 'function' keyword;
+    // implicitSelf prepends the hidden 'self' parameter of a colon method.
+    if (!(opts && opts.kwConsumed)) S.p++; // 'function'
     expect('(');
     if (S.failed) return;
-    const params = [];
+    const params = (opts && opts.implicitSelf) ? ['self'] : [];
     if (peek() && peek().t === ')') { S.p++; }
     else {
       for (;;) {
@@ -486,6 +489,46 @@ function compileVmProgram(source) {
     // The loop body's RETURN ended ITS block, not this one.
     cur.returned = false;
   }
+  // v3.13.24: method definitions. function a.b:c(...) end is sugar for
+  // a.b.c = function(self, ...) ... end, so it needs no new opcodes: the
+  // object chain is evaluated first (LOAD_VAR/GET_GLOBAL then GET_PROP per
+  // non-final name), the final name is pushed as the SET_PROP key, the body
+  // compiles through the existing function-literal machinery with the
+  // implicit 'self' parameter, and SET_PROP stores the closure. A leading
+  // colon binds self to the root object; a colon may only appear once.
+  function parseMethodDef() {
+    S.p++; // 'function'
+    const rootTok = peek();
+    if (!rootTok || rootTok.t !== 'id' || KEYWORDS.has(rootTok.v)) { S.failed = true; return; }
+    if (cur.vars.has(rootTok.v)) cur.ops.push({ op: 'LOAD_VAR', idx: cur.vars.get(rootTok.v) });
+    else cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex(rootTok.v) });
+    S.p++;
+    let keyName = null;
+    let isMethod = false;
+    for (;;) {
+      const t = peek();
+      if (t && t.t === '.') {
+        const nt = tokens[S.p + 1];
+        if (!nt || nt.t !== 'id' || KEYWORDS.has(nt.v)) { S.failed = true; return; }
+        if (keyName !== null) { cur.ops.push({ op: 'PUSH_STRING', text: keyName }); cur.ops.push({ op: 'GET_PROP' }); }
+        keyName = nt.v;
+        S.p += 2;
+      } else if (t && t.t === ':') {
+        const nt = tokens[S.p + 1];
+        if (!nt || nt.t !== 'id' || KEYWORDS.has(nt.v) || isMethod) { S.failed = true; return; }
+        if (keyName !== null) { cur.ops.push({ op: 'PUSH_STRING', text: keyName }); cur.ops.push({ op: 'GET_PROP' }); }
+        keyName = nt.v;
+        isMethod = true;
+        S.p += 2;
+        break;
+      } else break;
+    }
+    if (keyName === null) { S.failed = true; return; }
+    cur.ops.push({ op: 'PUSH_STRING', text: keyName });
+    parseFunctionLiteral(undefined, { implicitSelf: isMethod, kwConsumed: true });
+    if (S.failed) return;
+    cur.ops.push({ op: 'SET_PROP' });
+  }
   // v3.13.22: generic for `for k, v in pairs(t) do ... end`. The iterator
   // triple (func, state, control) is evaluated once into three hidden
   // register slots; FOR_IN steps it each pass, stores the results into the
@@ -689,6 +732,7 @@ function compileVmProgram(source) {
     if (tok.v === 'if') { parseIf(); return; }
     if (tok.v === 'while') { parseWhile(); return; }
     if (tok.v === 'repeat') { parseRepeat(); return; }
+    if (tok.v === 'function' && tokens[S.p + 1] && tokens[S.p + 1].t === 'id' && !KEYWORDS.has(tokens[S.p + 1].v)) { parseMethodDef(); return; }
     if (tok.v === 'for') { parseFor(); return; }
     if (tok.v === 'break') {
       S.p++;

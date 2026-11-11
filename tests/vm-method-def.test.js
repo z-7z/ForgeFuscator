@@ -1,0 +1,163 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { obfuscate } = require('../index');
+const { compileVmProgram, buildProfile, serializeProgram, emitVmSource } = require('../server/core/custom-vm');
+const buildRng = require('../server/core/rng');
+const { tool } = require('../server/core/tools');
+
+function run(code) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-method-def-test-'));
+  try {
+    const file = path.join(dir, 'artifact.luau');
+    fs.writeFileSync(file, code);
+    return spawnSync(tool('luau'), [file], { encoding: 'utf8', timeout: 120000 });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+function assertRuns(source, label, needle) {
+  const program = compileVmProgram(source);
+  assert.notEqual(program, null, label + ': source must be inside the VM subset');
+  const code = obfuscate(source, { randomVM: true, seed: 'vm-method-def' });
+  const result = run(code);
+  assert.equal(result.status, 0, label + '\n' + (result.stderr || result.stdout || '').slice(0, 800));
+  assert.ok((result.stdout || '').includes(needle), label + ' output: ' + result.stdout);
+}
+
+function emitSeededVm(source, seed, traceResistant) {
+  const program = compileVmProgram(source);
+  assert.notEqual(program, null, 'source must be inside the VM subset');
+  buildRng.setBuildSeed(seed);
+  try {
+    const profile = buildProfile(buildRng);
+    const bytes = serializeProgram(program, profile);
+    return emitVmSource(bytes, profile, program.varCount, !!traceResistant, program.globals, program.functions);
+  } finally { buildRng.clearBuildSeed(); }
+}
+
+// v3.13.24: function a.b:c(...) end is sugar for a.b.c = function(self, ...)
+// and enters the Random VM with no new opcodes: the object chain evaluates
+// onto the stack, the final name becomes the SET_PROP key, and the body
+// compiles through the existing function machinery with the implicit
+// 'self' parameter.
+test('method definition binds self and runs in the VM', () => {
+  assertRuns('local t = { tag = 7 }
+function t:show(x)
+print("m", self.tag, x)
+end
+t:show(3)', 'basic method', 'm\t7\t3');
+});
+
+test('dot definition is a plain field function', () => {
+  assertRuns('local t = { }
+function t.twice(x)
+return x * 2
+end
+print("d", t.twice(21))', 'dot form', 'd\t42');
+});
+
+test('chained method definition stores into the nested table', () => {
+  assertRuns('local m = { box = {} }
+function m.box:add(v)
+self.sum = (self.sum or 0) + v
+end
+m.box:add(5)
+m.box:add(7)
+print("s", m.box.sum)', 'nested chain', 's\t12');
+});
+
+test('method with a numeric for loop runs in the VM', () => {
+  assertRuns('local t = {}
+function t:total(n)
+local s = 0
+for i = 1, n do
+s = s + i
+end
+return s
+end
+print("f", t:total(4))', 'loop body', 'f\t10');
+});
+
+test('method calls another method through self', () => {
+  assertRuns('local t = {}
+function t:base()
+return 5
+end
+function t:wrap()
+return self:base() * 2
+end
+print("w", t:wrap())', 'self chain', 'w\t10');
+});
+
+test('method defined inside a VM function', () => {
+  assertRuns('local function make()
+local t = {}
+function t:v()
+return 9
+end
+return t
+end
+local obj = make()
+print("i", obj:v())', 'def inside fn', 'i\t9');
+});
+
+test('method with multiple parameters', () => {
+  assertRuns('local t = {}
+function t:sum2(a, b)
+return a + b
+end
+print("p", t:sum2(3, 4))', 'multi params', 'p\t7');
+});
+
+test('method bodies capturing parent locals still fall back', () => {
+  assert.equal(compileVmProgram('local x = 1
+function t:m() return x end'), null);
+});
+
+test('double colon chain still falls back', () => {
+  assert.equal(compileVmProgram('local t = {}
+function t:a:b() print(1) end'), null);
+});
+
+test('empty method body still falls back', () => {
+  assert.equal(compileVmProgram('local t = {}
+function t:m() end'), null);
+});
+
+test('method def trace-resistant emission keeps the single-table property', () => {
+  // The outer chunk keeps its four locals; each VM function body adds one
+  // nested emission (scatter table + mask circuit + state table + reader
+  // + the local function wrapper), so one method definition totals nine.
+  const source = 'local t = { }
+function t:twice(x)
+return x * 2
+end
+print("d", t.twice(21))';
+  const emission = emitSeededVm(source, 'vm-method-def-tr-locals', true);
+  assert.equal((emission.match(/\blocal\b/g) || []).length, 9, 'trace-resistant VM must keep the interpreter state inside tables');
+});
+
+test('method defs run in trace-resistant builds', () => {
+  const source = 'local t = { }
+function t:twice(x)
+return x * 2
+end
+print("d", t.twice(21))';
+  assert.notEqual(compileVmProgram(source), null);
+  const code = obfuscate(source, { randomVM: true, traceResistant: true, seed: 'vm-method-def-tr' });
+  const result = run(code);
+  assert.equal(result.status, 0, (result.stderr || result.stdout || '').slice(0, 800));
+  assert.ok((result.stdout || '').includes('d\t42'), result.stdout);
+});
+
+test('method def VM emission is deterministic under seed', () => {
+  const source = 'local t = { }
+function t:twice(x)
+return x * 2
+end
+print("d", t.twice(21))';
+  assert.equal(emitSeededVm(source, 'vm-method-def-det'), emitSeededVm(source, 'vm-method-def-det'));
+});
