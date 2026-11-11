@@ -218,7 +218,12 @@ function obfuscate(source, options) {
   let vmApplied = false;
   if (config.randomVM && !hybrid && sourceBytes <= 128 * 1024) {
     const vmProgram = compileVmProgram(source);
-    if (vmProgram !== null) {
+    // v3.13.29 (E98): traceResistant + VM functions is the one randomVM
+    // combination still suspected broken in the field ("mul on nil"); it
+    // falls back to the normal pipeline until the root engine path is
+    // bisected and fixed, so no build ships the suspect combination.
+    const e98Suspect = vmProgram !== null && config.traceResistant && vmProgram.functions.length > 0;
+    if (vmProgram !== null && !e98Suspect) {
       const vmProfile = buildProfile(buildRng);
       // v3.13.19: jump targets are 16-bit, so a serialized program larger
       // than the address space falls back to the normal pipeline instead of
@@ -268,7 +273,10 @@ function obfuscate(source, options) {
   // v3.13.11 (memory wipe): plausible random bytes left in consumed chunk
   // slots (sinkhole) — a dumper scanning the table sees garbage ciphertext
   // instead of holes that reveal consumption order.
-  const sinkholeJunk = config.antiDumper ? Buffer.from(buildRng.randomBytes(48 + (buildRng.randomBytes(1)[0] % 113))) : null;
+  // v3.13.29: consumed-slot filler now rotates across per-build variants
+  // instead of one shared buffer, so a dumper cannot mark consumed slots
+  // by spotting identical filler strings (consumption-pattern fingerprint).
+  const sinkholeJunk = config.antiDumper ? Array.from({ length: 4 }, () => Buffer.from(buildRng.randomBytes(48 + (buildRng.randomBytes(1)[0] % 113)))) : null;
   const TR = config.traceResistant;
   const usedChunkSlots = new Set();
   const buildID = randomBytes(16).toString('hex');
@@ -434,9 +442,9 @@ local ${names.aad}=${values[3]}
 ${pieces.assemble}`}
 ${config.bogusFlow ? `if string.len(${TR ? 's.a' : names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${decryptCall}
+${TR ? 's.k=nil' : 'reconstructedKey=nil'}
 ${config.bogusFlow ? `if string.len(${TR ? 's.pt' : names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
 ${layerUnwrap}${config.compress ? `${TR ? 's.pt' : names.plaintext}=${runtimeNames.inflate}(${TR ? 's.pt' : names.plaintext})` : ''}
-${TR ? 's.k=nil' : 'reconstructedKey=nil'}
 ${config.antiTamper ? `if #${TR ? 's.pt' : names.plaintext}~=${header.length + bytes.length} or string.sub(${TR ? 's.pt' : names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
 ${TR ? 's.pt' : names.plaintext}=string.sub(${TR ? 's.pt' : names.plaintext},${header.length + 1})` : ''}
 ${TR ? `local result=s.pt
@@ -537,14 +545,26 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // v3.13.28: the timing probe averages 3 baseline/probe samples and widens
   // the tolerance margin (x150 + 0.15) so loaded hosts stay quiet.
   const antiLoggerDecoys = config.antiLogger ? [Buffer.from(buildRng.randomBytes(10)).toString('hex'), Buffer.from(buildRng.randomBytes(10)).toString('hex')] : null;
-  const antiLoggerGuard = config.antiLogger ? `local loggerProbes={string.char,string.rep,string.sub,tostring,os.clock}
+  // v3.13.29: the probe's textual constants (probe char, loop length,
+  // sentinel byte) are drawn per build so artifacts carry no fixed
+  // fingerprint of the guard, and a second relative timing probe runs on
+  // the host's high-resolution clock (tick when present): a dumper that
+  // fakes only os.clock is still caught by the second ratio. os.time and
+  // tick join the captured-reference drift checks like every other probe.
+  const probeChar = config.antiLogger ? 65 + (buildRng.randomBytes(1)[0] % 26) : 0;
+  const probeLoop = config.antiLogger ? 15000 + (buildRng.randomBytes(2).readUInt16LE(0) % 10001) : 0;
+  const loggerSentinel = config.antiLogger ? 200 + (buildRng.randomBytes(1)[0] % 55) : 0;
+  const antiLoggerGuard = config.antiLogger ? `local loggerProbes={string.char,string.rep,string.sub,tostring,os.clock,os.time,tick}
 local loggerHit=false
 local function verifyLogger()
 if loggerHit then return end
-if string.char~=loggerProbes[1] or string.rep~=loggerProbes[2] or string.sub~=loggerProbes[3] or tostring~=loggerProbes[4] or os.clock~=loggerProbes[5] then loggerHit=true end
-local lba=0 local lpr=0 for lz=1,3 do local la=os.clock() local lw=0 for li=1,20000 do lw=lw+1 end lba=lba+(os.clock()-la)
-local lc=os.clock() local lp=0 for li=1,20000 do lp=lp+#string.char(65) end lpr=lpr+(os.clock()-lc) end
+if string.char~=loggerProbes[1] or string.rep~=loggerProbes[2] or string.sub~=loggerProbes[3] or tostring~=loggerProbes[4] or os.clock~=loggerProbes[5] or os.time~=loggerProbes[6] or tick~=loggerProbes[7] then loggerHit=true end
+local lba=0 local lpr=0 for lz=1,3 do local la=os.clock() local lw=0 for li=1,${probeLoop} do lw=lw+1 end lba=lba+(os.clock()-la)
+local lc=os.clock() local lp=0 for li=1,${probeLoop} do lp=lp+#string.char(${probeChar}) end lpr=lpr+(os.clock()-lc) end
 if lpr>lba*150+0.15 then loggerHit=true end
+if type(loggerProbes[7])=="function" then local ltba=0 local ltpr=0 for lz=1,3 do local la=loggerProbes[7]() local lw=0 for li=1,${probeLoop} do lw=lw+1 end ltba=ltba+(loggerProbes[7]()-la)
+local lc=loggerProbes[7]() local lp=0 for li=1,${probeLoop} do lp=lp+#string.char(${probeChar}) end ltpr=ltpr+(loggerProbes[7]()-lc) end
+if ltpr>ltba*150+0.15 then loggerHit=true end end
 local lid1=tostring(loggerProbes[1]) local lid2=tostring(loggerProbes[2])
 if string.find(lid1,"builtin",1,true)==nil and string.find(lid1,"0x",1,true)==nil then loggerHit=true end
 if string.find(lid2,"builtin",1,true)==nil and string.find(lid2,"0x",1,true)==nil then loggerHit=true end
@@ -552,10 +572,28 @@ if loggerHit then
 for li=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[li]=nil end
 print("[session] token:${antiLoggerDecoys[0]}")
 print("[session] token:${antiLoggerDecoys[1]}")
-error(string.rep(string.char(237),64),0)
+error(string.rep(string.char(${loggerSentinel}),64),0)
 end
 end` : '';
 
+  // v3.13.29 (dumperGuard): known throwaway dumper accounts (confirmed by
+  // the user through hook-name testing: Kaelthorne_7, Player4829) never
+  // ship as plaintext. Every build masks each account with its own LCG
+  // chain and the runtime compares the masked host username the same way,
+  // so the blacklist is invisible to static analysis. A match only prints
+  // the detection banner - execution continues exactly as specified.
+  const dumperGuard = config.dumperGuard ? (() => {
+    const banner = '-- ForgeFuscator ( Your Dumper Detect [ v1.0 ] )';
+    const blocks = ['Kaelthorne_7', 'Player4829'].map((account) => {
+      const seed = buildRng.randomBytes(4).readUInt32LE(0);
+      const mulA = 1 + 2 * buildRng.randomInt(0, 524287);
+      const addC = buildRng.randomBytes(4).readUInt32LE(0);
+      let st = seed;
+      const masked = Array.from(Buffer.from(account, 'utf8'), (b) => { st = (st * mulA + addC) % 4294967296; return (b ^ st) >>> 0; });
+      return 'if #dgb==' + masked.length + ' then local dgs=' + seed + ' local dgq=true local dgm={' + masked.join(',') + '} for dgi=1,#dgb do dgs=(dgs*' + mulA + '+' + addC + ')%4294967296 if bit32.bxor(dgb[dgi],dgs)~=dgm[dgi] then dgq=false break end end if dgq then print(' + JSON.stringify(banner) + ') end end';
+    }).join(' ');
+    return 'local dgok,dgname=pcall(function() return game.Players.LocalPlayer.Name end) if dgok and type(dgname)=="string" then local dgb={string.byte(dgname,1,#dgname)} ' + blocks + ' end';
+  })() : '';
   // v3.13.11 (memory wipe): full teardown right before the entry closure
   // runs — engine, settings, derived key, AEAD decoder, KDF, bootstrap key
   // and inflate helper are released along with every remaining chunk slot, so
@@ -589,7 +627,8 @@ ${checkpoint}
 if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM load failed')}",0) end
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
-  let body = `${antiHook}
+  let body = `${dumperGuard}
+${antiHook}
 ${envProbeGuard}
 local host=${config.robloxMode ? 'type(getfenv)=="function" and getfenv() or _G' : 'getfenv()'}
 local environment=setmetatable({},{__index=host,__newindex=host})
@@ -623,7 +662,7 @@ ${config.traceResistant ? `box.cr=box.nr
 box.rd=${runtimeNames.chunks}[index]` : `chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]`}
 if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-${config.antiDumper ? `${runtimeNames.chunks}[index]=function() return ${luaStr(sinkholeJunk)} end` : `${runtimeNames.chunks}[index]=nil`}
+${config.antiDumper ? `${runtimeNames.chunks}[index]=function() local djj={${sinkholeJunk.map((j) => luaStr(j)).join(',')}} return djj[1+(index%4)] end` : `${runtimeNames.chunks}[index]=nil`}
 ${config.traceResistant ? `box.ok,box.bt=pcall(box.rd) if not box.ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(box.bt,0) end` : `local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end`}
 ${checkpoint}
 if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end

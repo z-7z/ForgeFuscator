@@ -967,10 +967,18 @@ function freshNames(count) {
 // unchanged: every real opcode keeps exactly one arm, any other byte still
 // raises the same invalid-instruction error, and no new locals are declared,
 // so the trace-resistant locals-count invariants hold.
-function emitDispatchTree(readExpr, bodies, dispatch, profile) {
+function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen) {
   const items = [];
   for (const op of dispatch) items.push({ code: profile.opcode[op], body: bodies[op] });
-  for (const decoy of profile.decoys) items.push({ code: decoy, body: bodies[dispatch[rng.randomInt(0, dispatch.length - 1)]] });
+  // v3.13.29 (canary opcodes): every decoy arm keeps a verbatim copy of a
+  // real arm (v3.13.26, indistinguishable shape) followed by a per-build
+  // fake key-recovery step over random masked constants: plausible
+  // "sensitive data" that never executes on a valid stream but draws
+  // static decoders into non-existent key material.
+  for (const decoy of profile.decoys) {
+    const base = bodies[dispatch[rng.randomInt(0, dispatch.length - 1)]];
+    items.push({ code: decoy, body: canaryGen ? canaryGen() + ' ' + base : base });
+  }
   items.sort((a, b) => a.code - b.code);
   const emitRange = (lo, hi) => {
     if (hi - lo === 1) {
@@ -1141,7 +1149,12 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     for (const op of Object.keys(symbols)) {
       bodies[op] = V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fst) + '[' + V(fs) + ']' + symbols[op] + V(fy);
     }
-    const chain = emitDispatchTree(V(fo), bodies, dispatch, profile) + ' end return ' + V(frv);
+    const trCanary = () => {
+      const cKey = rng.randomBytes(4).readUInt32LE(0);
+      const cSlot = 1 + rng.randomInt(0, 200);
+      return V(fx) + '=bit32.bxor(' + cKey + ',bit32.band(' + V(fm) + ',255)) ' + V(fv) + '[' + cSlot + ']=string.char(bit32.band(' + V(fx) + ',127))';
+    };
+    const chain = emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary) + ' end return ' + V(frv);
     // v3.13.21: the state table is declared before the factories so a
     // self-recursive factory can read its closure from the register file
     // (nv.fv); the factory table is then assigned onto the state table.
@@ -1189,7 +1202,12 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (const op of Object.keys(symbols)) {
     bodies[op] = 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + nst + '[' + nsp + ']' + symbols[op] + ny;
   }
-  const chain = emitDispatchTree(nop, bodies, dispatch, profile) + ' end return ' + nrv;
+  const nrCanary = () => {
+    const cKey = rng.randomBytes(4).readUInt32LE(0);
+    const cSlot = 1 + rng.randomInt(0, 200);
+    return 'local ' + nx + '=bit32.bxor(' + cKey + ',bit32.band(' + nm + ',255)) ' + nvr + '[' + cSlot + ']=string.char(bit32.band(' + nx + ',127))';
+  };
+  const chain = emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' end return ' + nrv;
   const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
