@@ -627,7 +627,8 @@ ${checkpoint}
 if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM load failed')}",0) end
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
-  let body = `${dumperGuard}${antiHook}
+  let body = `${dumperGuard}
+${antiHook}
 ${envProbeGuard}
 local host=${config.robloxMode ? 'type(getfenv)=="function" and getfenv() or _G' : 'getfenv()'}
 local environment=setmetatable({},{__index=host,__newindex=host})
