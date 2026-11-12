@@ -45,9 +45,12 @@ test('v3.13.30: opaque dual-path dispatch stays correct (plain + TR)', () => {
     assert.ok(!source.includes(NL));
     assert.ok(!source.includes(' elseif '));
     assert.ok(!source.includes('table.concat('), 'the masked program must never be reassembled into one string');
-    // two independently transformed dispatch trees ship per build
-    const e91 = (source.match(/E91: invalid VM instruction/g) || []).length;
-    assert.ok(e91 >= 2 * OPS.length, 'both dispatch paths must carry full trees, got ' + e91);
+    // v3.13.39: the E91 text no longer ships verbatim (it is rebuilt from
+    // per-build opaque byte expressions and stored next to the globals
+    // table), so the full-tree proof counts the leaf raise sites instead:
+    // every arm of both trees still ends in exactly one error() call.
+    const leaves = (source.match(/error\(/g) || []).length;
+    assert.ok(leaves >= 2 * OPS.length, 'both dispatch paths must carry full trees, got ' + leaves);
     const result = runLuau(source);
     assert.equal(result.status, 0, (result.stderr || '').slice(0, 400));
     assert.equal(result.stdout, VM_EXPECT);
