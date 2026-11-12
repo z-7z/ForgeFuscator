@@ -919,7 +919,11 @@ function compileVmProgram(source) {
         for (const ln of localNames) { cur.ops.push({ op: 'PUSH_NIL' }); cur.ops.push({ op: 'STORE_VAR', idx: newVar(ln) }); }
         return;
       }
-      const localTemps = localNames.map(() => newVar('__ml_' + cur.labelCounter++));
+      // v3.13.37.1: temps must be NAME strings (store() maps them through
+      // newVar); the first push accidentally stored newVar indices as names
+      // so every target read back nil.
+      const tempName = (prefix) => { let nm; do { nm = prefix + (cur.labelCounter++); } while (cur.vars.has(nm)); return nm; };
+      const localTemps = localNames.map(() => tempName('__ml_'));
       let lei = 0;
       for (;;) {
         parseAndOr();
@@ -934,7 +938,7 @@ function compileVmProgram(source) {
         break;
       }
       for (let lni = 0; lni < localNames.length; lni++) {
-        cur.ops.push({ op: 'LOAD_VAR', idx: localTemps[lni] });
+        cur.ops.push({ op: 'LOAD_VAR', idx: newVar(localTemps[lni]) });
         store(localNames[lni]);
       }
       return;
@@ -1010,7 +1014,8 @@ function compileVmProgram(source) {
       }
       if (assignOk && tokens[aq] && tokens[aq].t === '=' && assignNames.length >= 2 && assignNames.length <= 8) {
         S.p = aq + 1;
-        const assignTemps = assignNames.map(() => newVar('__ma_' + cur.labelCounter++));
+        const tempName = (prefix) => { let nm; do { nm = prefix + (cur.labelCounter++); } while (cur.vars.has(nm)); return nm; };
+        const assignTemps = assignNames.map(() => tempName('__ma_'));
         let aei = 0;
         for (;;) {
           parseAndOr();
@@ -1025,7 +1030,7 @@ function compileVmProgram(source) {
           break;
         }
         for (let ani = 0; ani < assignNames.length; ani++) {
-          cur.ops.push({ op: 'LOAD_VAR', idx: assignTemps[ani] });
+          cur.ops.push({ op: 'LOAD_VAR', idx: newVar(assignTemps[ani]) });
           store(assignNames[ani]);
         }
         return;
