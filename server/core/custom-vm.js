@@ -1217,7 +1217,7 @@ function freshNames(count) {
 // unchanged: every real opcode keeps exactly one arm, any other byte still
 // raises the same invalid-instruction error, and no new locals are declared,
 // so the trace-resistant locals-count invariants hold.
-function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen) {
+function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen, errMsg) {
   // v3.13.30 (opaque dispatch): the whole comparison space passes through a
   // per-tree bijective transform (xor key or additive key, drawn per tree)
   // and the tree sorts in that transformed space, so neither the leaf
@@ -1241,7 +1241,7 @@ function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen) {
   items.sort((a, b) => a.code - b.code);
   const emitRange = (lo, hi) => {
     if (hi - lo === 1) {
-      return 'if ' + probe + '==' + items[lo].code + ' then ' + items[lo].body + ' else error("E91: invalid VM instruction",0) end';
+      return 'if ' + probe + '==' + items[lo].code + ' then ' + items[lo].body + ' else error(' + errMsg + ',0) end';
     }
     const window = Math.max(1, (hi - lo) >> 2);
     const base = lo + ((hi - lo) >> 1);
@@ -1261,6 +1261,21 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // serializeProgram's encode-side rotation. The decode chain per byte is
   // rotate-left -> subtract the mask byte -> xor the morph byte.
   const RA = String(profile.rotA || 5), RAc = String(8 - (profile.rotA || 5));
+  // v3.13.39 (E91 stealth): the invalid-instruction error text no longer
+  // ships as a plaintext literal. The message is rebuilt once per emitted
+  // program from per-build opaque byte expressions (a random xor or add
+  // split per byte) and stored as one extra entry next to the globals
+  // table, so every dispatch leaf references a table field instead of a
+  // readable string while the raised text stays byte-identical. No new
+  // locals: the trace-resistant budget stays at exactly 5.
+  const e91Bytes = Array.from(Buffer.from('E91: invalid VM instruction', 'utf8'), (b) => {
+    const k = rng.randomInt(0, 255);
+    return rng.randomInt(0, 2) === 0 ? 'bit32.bxor(' + (b ^ k) + ',' + k + ')' : '((' + ((b + k) % 256) + '+' + ((256 - k) % 256) + ')%256)';
+  });
+  const e91Expr = 'string.char(' + e91Bytes.join(',') + ')';
+  const e91Idx = (globalNames || []).length + 1;
+  const e91Entries = (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g);
+  const e91Globals = e91Entries.join(',') + (e91Entries.length ? ',' : '') + '[' + e91Idx + ']=' + e91Expr;
   const names = freshNames((traceResistant ? 40 : 27) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
@@ -1482,18 +1497,20 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       const cSlot = 1 + rng.randomInt(0, 200);
       return V(fx) + '=bit32.band(' + cKey + '+bit32.band(' + V(fm) + ',255),255) ' + V(fv) + '[' + cSlot + ']=string.char(bit32.band(' + V(fx) + ',127))';
     };
+    // v3.13.39: the dispatch leaves raise the rebuilt masked message.
+    const e91Tr = V(fe) + '[' + e91Idx + ']';
     // v3.13.30 (dual-path dispatch): two independently transformed trees
     // ship in every build and the current rolling-mask state picks the path
     // per instruction, so a tracer pattern-matching one path only ever
     // sees part of the stream; both paths are semantically identical.
-    const chain = 'if bit32.band(' + V(fm) + ',3)<2 then ' + emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary) + ' else ' + emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary) + ' end end return ' + V(frv);
+    const chain = 'if bit32.band(' + V(fm) + ',3)<2 then ' + emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary, e91Tr) + ' else ' + emitDispatchTree(V(fo), bodies, dispatch, profile, trCanary, e91Tr) + ' end end return ' + V(frv);
     // v3.13.21: the state table is declared before the factories so a
     // self-recursive factory can read its closure from the register file
     // (nv.fv); the factory table is then assigned onto the state table.
     const stateExtra = ',' + frv + '=nil,' + nm2 + '=' + morphInit;
     const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
     const fnTable = defs.length ? nv + '.' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '} ' : '';
-    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(fx) + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(V(fp)) + ',' + RA + '),bit32.rshift(' + pieceExpr(V(fp)) + ',' + RAc + ')),255)-bit32.band(' + V(fm) + ',255))%256),bit32.band(' + V(nm2) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
+    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + e91Globals + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(fx) + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(V(fp)) + ',' + RA + '),bit32.rshift(' + pieceExpr(V(fp)) + ',' + RAc + ')),255)-bit32.band(' + V(fm) + ',255))%256),bit32.band(' + V(nm2) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
   }
   const regDec = (x) => '(((' + x + '-1-' + regRot + ')%250)+1)';
   const bodies = {
@@ -1535,18 +1552,20 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (const op of Object.keys(symbols)) {
     bodies[op] = 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + nst + '[' + nsp + ']' + symbols[op] + ny;
   }
+  // v3.13.39: the dispatch leaves raise the rebuilt masked message.
+  const e91Nr = ne + '[' + e91Idx + ']';
   const nrCanary = () => {
     const cKey = rng.randomBytes(4).readUInt32LE(0);
     const cSlot = 1 + rng.randomInt(0, 200);
     return 'local ' + nx + '=bit32.band(' + cKey + '+bit32.band(' + nm + ',255),255) ' + nvr + '[' + cSlot + ']=string.char(bit32.band(' + nx + ',127))';
   };
   // v3.13.30 (dual-path dispatch): see the trace-resistant chain above.
-  const chain = 'if bit32.band(' + nm + ',3)<2 then ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' else ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' end end return ' + nrv;
+  const chain = 'if bit32.band(' + nm + ',3)<2 then ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary, e91Nr) + ' else ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary, e91Nr) + ' end end return ' + nrv;
   const argBind = funcOpts ? 'local ' + nap + '=table.pack(...) for ' + nak + '=1,' + funcOpts.paramCount + ' do ' + nvr + '[' + nak + ']=' + nap + '[' + nak + '] end local ' + nrv + '=nil ' : '';
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
   // register file slot instead of a not-yet-declared upvalue.
-  return scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nm + '=' + maskInit + ' local ' + nm3 + '=' + morphInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 local ' + nx + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc) + ',' + RA + '),bit32.rshift(' + pieceExpr(npc) + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
+  return scatterTable + circuitCode + 'local ' + ne + '={' + e91Globals + '} local ' + nm + '=' + maskInit + ' local ' + nm3 + '=' + morphInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 local ' + nx + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc) + ',' + RA + '),bit32.rshift(' + pieceExpr(npc) + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };

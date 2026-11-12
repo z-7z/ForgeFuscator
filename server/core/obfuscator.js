@@ -76,7 +76,7 @@ function getAeadTemplate() {
     const xTable = /local x=\{(\d+,\d+,\d+,\d+)\}/.exec(raw);
     if (!xTable || !raw.includes('LUAU-VM:3')) throw new Error('aead constant table not found.');
     aeadConstants = xTable[1].split(',').map(Number);
-    aeadTemplate = raw.replace('"LUAU-VM:3"', '__AEAD_AAD__').replace(xTable[0], 'local x=__AEAD_X__');
+    aeadTemplate = raw.replace('"LUAU-VM:3"', '__AEAD_AAD__').replace('error("Invalid envelope",0)', 'error(__AEAD_ENVELOPE__,0)').replace('error("Authentication failed",0)', 'error(__AEAD_AUTH__,0)').replace(xTable[0], 'local x=__AEAD_X__');
   }
   return aeadTemplate;
 }
@@ -89,9 +89,27 @@ function obfuscateAeadSource() {
   const masked = aeadConstants.map((v) => { state = (state * mulA + addC) % 4294967296; return (v ^ state) >>> 0; });
   const tableAndLoop = '{' + masked.join(',') + '} local aqz1=' + seedX + ' for aqz2=1,' + aeadConstants.length + ' do aqz1=(aqz1*' + mulA + '+' + addC + ')%4294967296 x[aqz2]=bit32.bxor(x[aqz2],aqz1) end';
   const aadBytes = buildRng.randomBytes(8);
+  // v3.13.39 (stealth): the AEAD engine's two plaintext error messages
+  // ("Invalid envelope", "Authentication failed") no longer ship as
+  // literals. Each build emits its own LCG-masked byte table rebuilt by a
+  // tiny inline function, so the raised text stays byte-identical while the
+  // artifact carries no readable message. The raw runtime template keeps
+  // its literals (it never ships); the standalone aead tests still run it.
+  const maskAeadText = (text) => {
+    const tSeed = buildRng.randomBytes(4).readUInt32LE(0);
+    const tMulA = 1 + 2 * buildRng.randomInt(0, 524287);
+    const tAddC = buildRng.randomBytes(4).readUInt32LE(0);
+    let tSt = tSeed;
+    const tBytes = Array.from(Buffer.from(text, 'utf8'), (b) => { tSt = (tSt * tMulA + tAddC) % 4294967296; return (b ^ tSt) >>> 0; });
+    const tn = () => 'g' + buildRng.randomBytes(3).toString('hex');
+    const ta = tn(), to = tn(), tc = tn(), ti = tn();
+    return '(function() local ' + ta + '={' + tBytes.join(',') + '} local ' + to + '=' + String.fromCharCode(39,39) + ' local ' + tc + '=' + tSeed + ' for ' + ti + '=1,' + tBytes.length + ' do ' + tc + '=(' + tc + '*' + tMulA + '+' + tAddC + ')%4294967296 ' + to + '=' + to + '..string.char(bit32.bxor(' + ta + '[' + ti + '],' + tc + ')) end return ' + to + ' end)()';
+  };
   return getAeadTemplate()
     .replace('__AEAD_X__', () => tableAndLoop)
-    .replace('__AEAD_AAD__', () => 'string.char(' + Array.from(aadBytes).join(',') + ')');
+    .replace('__AEAD_AAD__', () => 'string.char(' + Array.from(aadBytes).join(',') + ')')
+    .replace('__AEAD_ENVELOPE__', () => maskAeadText('Invalid envelope'))
+    .replace('__AEAD_AUTH__', () => maskAeadText('Authentication failed'));
 }
 // v3.13.26: the SHA-256 K/H tables never ship as visible constants. The
 // cached template replaces both table literals with markers; each build
