@@ -19,6 +19,9 @@ const { generateKeyCircuit, evaluateCircuit, emitCircuitSource } = require('./ke
 const { maskStringConstants } = require('./anti-constant');
 const { scatterStringConstants } = require('./string-scatter');
 const { compressBytes, emitInflateSource } = require('./compress');
+// v3.13.41 (bytecode opcode remap): per-build instruction opcode bijection
+// for compiled chunks; see server/core/opcode-remap.js.
+const { shuffleOpcodes, invertPermutation, remapBytecodeOpcodes } = require('./opcode-remap');
 const DARKLUA_CONFIG = path.join(root, '.darklua.json');
 const fields = ['luau_newsettings', 'luau_validatesettings', 'luau_deserialize', 'luau_load', 'luau_getcoverage', 'vectorCtor', 'vectorSize', 'useNativeNamecall', 'namecallHandler', 'extensions', 'callHooks', 'errorHandling', 'generalizedIteration', 'allowProxyErrors', 'useImportConstants', 'reuseClosures', 'staticEnvironment', 'decodeOp', 'breakHook', 'stepHook', 'interruptHook', 'panicHook', 'mainProto', 'protoList', 'stringList', 'typesVersion', 'opcode', 'opname', 'opmode', 'kmode', 'usesAux', 'maxstacksize', 'numparams', 'nups', 'isvararg', 'linedefined', 'debugname', 'sizecode', 'debugcode', 'sizek', 'sizep', 'lineinfoenabled', 'instructionlineinfo', 'bytecodeid', 'propertyCount', 'members', 'upvalues', 'closure', 'store', 'index', 'value'];
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -306,6 +309,16 @@ function obfuscate(source, options) {
   if (applyAntiConstant) compileSource = maskStringConstants(compileSource);
   let bytecode;
   let controlFlowNote = null;
+  // v3.13.41 (bytecode opcode remap): every compiled chunk's instruction
+  // opcodes are pushed through a per-build bijection of the full byte
+  // range before sealing, and the engine settings carry the inverse as
+  // decodeOp, so a dumped chunk no longer parses as standard Luau
+  // bytecode — decompilers read garbage opcodes. The engine decodes each
+  // instruction word back to the real opcode before dispatch; operands,
+  // aux words and the opsum integrity are untouched.
+  const opcodePerm = shuffleOpcodes(buildRng);
+  const opcodeInv = invertPermutation(opcodePerm);
+  const chunkCompile = (src) => remapBytecodeOpcodes(compile(src), opcodePerm);
   // Random VM: sources inside the supported subset are recompiled into a
   // per-build randomized bytecode VM (shuffled opcodes, masked encoding,
   // random register file, randomized dispatch order). Anything outside
@@ -334,7 +347,7 @@ function obfuscate(source, options) {
       const vmBytes = serializeProgram(vmProgram, vmProfile, vmOpRot, vmRegRot);
       if (vmBytes.length <= 65535) {
         compileSource = emitVmSource(vmBytes, vmProfile, vmProgram.varCount, !!config.traceResistant, vmProgram.globals, vmProgram.functions, undefined, vmOpRot, vmRegRot);
-        bytecode = compile(compileSource);
+        bytecode = chunkCompile(compileSource);
         vmApplied = true;
       } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: serialized program exceeds the 16-bit jump space');
     } else if (DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] randomVM skipped: source outside the supported VM subset');
@@ -353,20 +366,20 @@ function obfuscate(source, options) {
     if (flattened !== null) {
       try {
         compileSource = flattened;
-        bytecode = compile(compileSource);
+        bytecode = chunkCompile(compileSource);
       } catch (err) {
         controlFlowNote = `flattened output did not compile: ${err && err.message ? err.message : String(err)}`;
         compileSource = applyAntiConstant ? maskStringConstants(source) : source;
-        bytecode = compile(compileSource);
+        bytecode = chunkCompile(compileSource);
       }
     } else {
       compileSource = applyAntiConstant ? maskStringConstants(source) : source;
-      bytecode = compile(compileSource);
+      bytecode = chunkCompile(compileSource);
     }
     if (controlFlowNote !== null && DEBUG_RUNTIME_ERRORS) console.warn(`[obfuscator] controlFlow fallback: ${controlFlowNote}`);
   } else {
     if (config.controlFlow && !hybrid && !vmApplied && DEBUG_RUNTIME_ERRORS) console.warn('[obfuscator] controlFlow skipped for compatibility-sensitive Luau source');
-    if (!vmApplied) bytecode = compile(compileSource);
+    if (!vmApplied) bytecode = chunkCompile(compileSource);
   }
   const payloadHash = createHash('sha256').update(bytecode).digest('hex');
   const embeddedDecoder = obfuscateAeadSource();
@@ -607,9 +620,11 @@ end`;
   const engineAeadSource = obfuscateAeadSource();
   const runtime = getVmRuntime().replace('__KDF_SOURCE__', () => kdfSource).replace('__AEAD_SOURCE__', () => engineAeadSource);
   const adapter = `local api=(function() ${runtime} end)()
+local qInv={${opcodeInv.join(',')}}
 return {[${slots.settings}]=function()
 local s=api.luau_newsettings()
 s.allowProxyErrors=true
+s.decodeOp=function(R)local q=bit32.band(R,255)return R-q+qInv[q+1] end
 s.vectorSize=3
 if Vector3 then s.vectorCtor=Vector3.new elseif vector then s.vectorCtor=vector.create end
 return s
@@ -621,14 +636,14 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // expectations can include its slot number before the chunk itself is
   // sealed (it must be sealed last, after every value it verifies is final).
   const integritySlot = useIntegrityHmac ? (() => { const slot = 1 + (buildRng.randomBytes(2).readUInt16LE(0) % chunkTarget); usedChunkSlots.add(slot); chunks[slot - 1] = 'reserved'; return slot; })() : null;
-  const verifierID = needsEngine ? seal(compile(emitCircuitSource(keyCircuit)), 'verifier') : null;
+  const verifierID = needsEngine ? seal(chunkCompile(emitCircuitSource(keyCircuit)), 'verifier') : null;
   // Hidden mode loads authenticated encrypted source; it never embeds the dispatch loop.
   // v3.13.17.2: the engine chunk is consumed inside the first interpret call,
   // between the first and the second verifier share, so it is sealed in that
   // same position — seal order, envelope read order and the shared symbol
   // chain stay in sync on hideVM+triple builds (E44 fix).
   const engineID = (!hybrid || hybrid.regions.length) && config.hideVM ? seal(Buffer.from(engineSource), "engine") : null;
-  const verifierIDB = (needsEngine && tripleKeySplit) ? seal(compile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
+  const verifierIDB = (needsEngine && tripleKeySplit) ? seal(chunkCompile(emitCircuitSource(keyCircuitB)), 'verifier') : null;
   // v3.13.18 (nativeExec, default off): the payload ships as encrypted source
   // text and is loaded through the host's loadstring at runtime, so the code
   // runs at native Luau speed instead of inside the custom bytecode VM.
@@ -647,7 +662,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
     payloadIDs.push(seal(bytecode.subarray(start, end), 'entry-bytecode'));
   }
   const payloadID = payloadIDs[0];
-  const regionIDs = hybrid ? hybrid.regions.map(region => seal(compile(region), "region")) : [];
+  const regionIDs = hybrid ? hybrid.regions.map(region => seal(chunkCompile(region), "region")) : [];
   const sourceID = hybrid ? seal(Buffer.from(hybrid.native), "entry-source") : null;
   const runtimeOrder = [verifierID, engineID, verifierIDB, ...regionIDs, ...(lazyPayload ? payloadIDs : []), ...(useIntegrityHmac ? [integritySlot] : [])].filter(id => id !== null);
   const terminalIDs = hybrid ? [payloadID, sourceID] : (lazyPayload ? [] : [payloadID]);
@@ -671,7 +686,7 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // previous `return function(...)...end` wrapper returned the check closure
   // uninvoked, so a patched bootstrap state silently passed (latent since
   // v3.13.17, masked by the CI green lie).
-  const integrityID = useIntegrityHmac ? seal(compile(`local sd,ts,od,cn,bd=... if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error(${runtimeError('E70', 'Integrity manifest mismatch')},0) end`), 'integrity', integritySlot) : null;
+  const integrityID = useIntegrityHmac ? seal(chunkCompile(`local sd,ts,od,cn,bd=... if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error(${runtimeError('E70', 'Integrity manifest mismatch')},0) end`), 'integrity', integritySlot) : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
   const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error(' + runtimeError('E63', 'Environment logger detected') + ',0) end end' : '';
     // v3.13 antiLogger: detect sandbox loggers that wrap environment functions.
