@@ -1338,7 +1338,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   const pieceExpr = (p) => {
     const parts = realPieces.map((piece, k) => {
       const pos = '(' + p + '-' + pieceCum[k] + ')';
-      const branch = '((string.byte(' + npz + '[' + realSlots[k] + '],' + pos + '),bit32.band(' + pieceMasks[k].seed + '+(' + pos + '-1)*' + pieceMasks[k].mul + ',255))%256)+256';
+      const branch = '((string.byte(' + npz + '[' + realSlots[k] + '],' + pos + ')-bit32.band(' + pieceMasks[k].seed + '+(' + pos + '-1)*' + pieceMasks[k].mul + ',255))%256)+256';
       return k === realPieces.length - 1 ? branch : p + '<=' + (pieceCum[k] + piece.length) + ' and ' + branch;
     });
     return '((' + parts.join(' or ') + ')-256)';
