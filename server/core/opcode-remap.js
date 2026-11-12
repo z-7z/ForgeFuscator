@@ -61,8 +61,9 @@ function invertPermutation(perm) {
 // buffer, so a format drift fails the build instead of corrupting chunks.
 function remapBytecodeOpcodes(bytes, perm) {
   const trace = [];
+  let buf = null;
   try {
-  const buf = Buffer.from(bytes);
+  buf = Buffer.from(bytes);
   const mark = (name) => { trace.push(name + '@' + pos); };
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
