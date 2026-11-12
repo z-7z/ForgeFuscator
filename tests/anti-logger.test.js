@@ -18,9 +18,11 @@ test('antiLogger emits the guard and normal builds stay without it', () => {
   const guarded = obfuscate('print("ok")', { antiLogger: true });
   const plain = obfuscate('print("ok")', {});
   assert.ok(!/[\r\n]/.test(guarded));
-  // darklua renames locals (loggerHit is never literal in output); the
-  // decoy print literal is the stable marker of the antiLogger guard
-  assert.ok(guarded.includes('[session] token:'));
+  // darklua renames locals (loggerHit is never literal in output); since
+  // v3.13.37 the decoy prints are masked per build, so the artifact must
+  // NOT carry the literal - the sentinel error call is the marker
+  assert.ok(!guarded.includes('[session] token:'));
+  assert.ok(guarded.includes('string.rep(string.char('));
   assert.ok(!plain.includes('loggerHit'));
 });
 

@@ -887,13 +887,56 @@ function compileVmProgram(source) {
         store(nameTok.v);
         return;
       }
+      // v3.13.37: multiple locals (local a, b = x, y) and bare declarations
+      // (local x) desugar onto the existing opcode set. Every expression is
+      // evaluated into a hidden temp register first and the stores run
+      // afterwards, so swap shapes (local a, b = b, a) match Lua exactly.
+      // Fewer expressions than names pad with nil like Lua; more
+      // expressions fail the program and fall back to the normal pipeline.
       if (!t1 || t1.t !== 'id' || t1.v === 'local' || t1.v === 'print' || KEYWORDS.has(t1.v)) { S.failed = true; return; }
-      S.p += 2;
-      expect('=');
-      if (S.failed) return;
-      parseAndOr();
-      if (S.failed) return;
-      store(t1.v);
+      const localNames = [];
+      let lq = S.p + 1;
+      for (;;) {
+        const la = tokens[lq];
+        if (la && la.t === 'id' && la.v !== 'local' && la.v !== 'print' && !KEYWORDS.has(la.v)) {
+          localNames.push(la.v);
+          lq++;
+          if (tokens[lq] && tokens[lq].t === ',') { lq++; continue; }
+        }
+        break;
+      }
+      const localHasEq = !!(tokens[lq] && tokens[lq].t === '=');
+      if (localNames.length === 1 && localHasEq) {
+        S.p = lq + 1;
+        parseAndOr();
+        if (S.failed) return;
+        store(t1.v);
+        return;
+      }
+      if (localNames.length === 0 || localNames.length > 8 || (localNames.length > 1 && !localHasEq)) { S.failed = true; return; }
+      S.p = localHasEq ? lq + 1 : lq;
+      if (!localHasEq) {
+        for (const ln of localNames) { cur.ops.push({ op: 'PUSH_NIL' }); cur.ops.push({ op: 'STORE_VAR', idx: newVar(ln) }); }
+        return;
+      }
+      const localTemps = localNames.map(() => newVar('__ml_' + cur.labelCounter++));
+      let lei = 0;
+      for (;;) {
+        parseAndOr();
+        if (S.failed) return;
+        store(localTemps[lei]); lei++;
+        if (lei >= localNames.length) {
+          if (peek() && peek().t === ',') { S.failed = true; return; }
+          break;
+        }
+        if (peek() && peek().t === ',') { S.p++; continue; }
+        while (lei < localNames.length) { cur.ops.push({ op: 'PUSH_NIL' }); store(localTemps[lei]); lei++; }
+        break;
+      }
+      for (let lni = 0; lni < localNames.length; lni++) {
+        cur.ops.push({ op: 'LOAD_VAR', idx: localTemps[lni] });
+        store(localNames[lni]);
+      }
       return;
     }
     if (tok.v === 'print') {
@@ -948,6 +991,46 @@ function compileVmProgram(source) {
         cur.ops.push({ op: 'SET_PROP' });
         return;
       }
+    }
+    // v3.13.37: multiple assignment (a, b = x, y) over plain names. All
+    // expressions land in hidden temps before any store runs, so swaps
+    // (a, b = b, a) match Lua; extra expressions beyond the names fail
+    // and fall back to the normal pipeline.
+    if (tokens[S.p + 1] && tokens[S.p + 1].t === ',') {
+      const assignNames = [tok.v];
+      let aq = S.p + 1;
+      let assignOk = true;
+      for (;;) {
+        if (tokens[aq] && tokens[aq].t === ',') {
+          const an = tokens[aq + 1];
+          if (an && an.t === 'id' && an.v !== 'local' && an.v !== 'print' && !KEYWORDS.has(an.v)) { assignNames.push(an.v); aq += 2; continue; }
+          assignOk = false; break;
+        }
+        break;
+      }
+      if (assignOk && tokens[aq] && tokens[aq].t === '=' && assignNames.length >= 2 && assignNames.length <= 8) {
+        S.p = aq + 1;
+        const assignTemps = assignNames.map(() => newVar('__ma_' + cur.labelCounter++));
+        let aei = 0;
+        for (;;) {
+          parseAndOr();
+          if (S.failed) return;
+          store(assignTemps[aei]); aei++;
+          if (aei >= assignNames.length) {
+            if (peek() && peek().t === ',') { S.failed = true; return; }
+            break;
+          }
+          if (peek() && peek().t === ',') { S.p++; continue; }
+          while (aei < assignNames.length) { cur.ops.push({ op: 'PUSH_NIL' }); store(assignTemps[aei]); aei++; }
+          break;
+        }
+        for (let ani = 0; ani < assignNames.length; ani++) {
+          cur.ops.push({ op: 'LOAD_VAR', idx: assignTemps[ani] });
+          store(assignNames[ani]);
+        }
+        return;
+      }
+      // not a plain multi-assignment (e.g. a call shape) - fall through
     }
     if (tokens[S.p + 1] && tokens[S.p + 1].t === '=') {
       S.p++;

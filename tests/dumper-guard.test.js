@@ -82,7 +82,7 @@ test('v3.13.29: antiLogger probe constants vary per build', () => {
     const m = code.match(/string\.rep\(string\.char\((\d+)\),64\)/);
     assert.ok(m, 'sentinel probe missing');
     sentinels.add(m[1]);
-    assert.ok(code.includes('[session] token:'));
+    assert.ok(!code.includes('[session] token:'));
   }
   assert.ok(sentinels.size > 1, 'sentinel byte is a fixed fingerprint');
 });
