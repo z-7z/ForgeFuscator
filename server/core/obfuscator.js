@@ -338,6 +338,8 @@ function obfuscate(source, options) {
   const tripleInfoPrefix = randomBytes(12);
   const doubleAadLabel = randomBytes(12);
   const tripleAadLabel = randomBytes(12);
+  const quadInfoPrefix = randomBytes(12);
+  const quadAadLabel = randomBytes(12);
   // v3.13.12.1: the key ratchet was withdrawn — runtime chain state could
   // desynchronize from build-time keys on hideVM/triple/lazy combinations
   // (E53: Integrity check failed). Keys derive from payloadKey exactly as
@@ -386,14 +388,26 @@ function obfuscate(source, options) {
     // derived keys protect every derived chunk; the primitives themselves are
     // untouched (rule 1).
     const tripleInfo = (config.tripleEncryption && isDerivedPayload) ? Buffer.concat([tripleInfoPrefix, Buffer.from(':' + role + ':' + ordinal + ':' + bytes.length)]) : null;
+    // v3.13.35 (quadrupleEncryption): the fourth AEAD layer joins the same
+    // generalized randomized layer stack, with its own HKDF-derived key and
+    // AAD label. ChaCha20-Poly1305 and Poly1305 themselves are untouched
+    // (rule 1); only the number of independently keyed wraps grows.
+    const quadInfo = (config.quadrupleEncryption && isDerivedPayload) ? Buffer.concat([quadInfoPrefix, Buffer.from(':' + role + ':' + ordinal + ':' + bytes.length)]) : null;
     // v3.13.28: when both inner layers are on, the wrap order is drawn per
     // build instead of the fixed triple-then-double sequence, so the layer
     // order is not a fingerprint; the runtime unwraps in exact reverse.
+    // v3.13.35: the wrap order of every enabled inner layer is a per-build
+    // Fisher-Yates shuffle (generalizing the v3.13.28 triple/double coin
+    // flip), so the textual layer sequence reveals nothing about the layer
+    // count or order; the runtime unwraps in the exact reverse.
     const layerSteps = [];
-    if (tripleInfo !== null) layerSteps.push({ info: tripleInfo, label: tripleAadLabel });
-    if (innerInfo !== null) layerSteps.push({ info: innerInfo, label: doubleAadLabel });
-    const tripleFirst = layerSteps.length === 2 ? buildRng.randomBytes(1)[0] % 2 === 0 : true;
-    if (!tripleFirst) layerSteps.reverse();
+    if (quadInfo !== null) layerSteps.push({ info: quadInfo, label: quadAadLabel, unwrap: 'quad' });
+    if (tripleInfo !== null) layerSteps.push({ info: tripleInfo, label: tripleAadLabel, unwrap: 'triple' });
+    if (innerInfo !== null) layerSteps.push({ info: innerInfo, label: doubleAadLabel, unwrap: 'double' });
+    for (let i = layerSteps.length - 1; i > 0; i--) {
+      const j = buildRng.randomBytes(1)[0] % (i + 1);
+      [layerSteps[i], layerSteps[j]] = [layerSteps[j], layerSteps[i]];
+    }
     for (const layerStep of layerSteps) {
       const layerKey = Buffer.from(hkdfSync('sha256', payloadKey, chunkSalt, layerStep.info, 32));
       const layerEnv = encrypt(contentBytes, layerKey, undefined, layerStep.label);
@@ -445,9 +459,30 @@ if not tripleOk then error("${runtimeError('E53', 'Integrity check failed')}",0)
 ${names.plaintext}=triplePlain
 tripleKey=nil tripleTag=nil tripleNonce=nil tripleCt=nil triplePlain=nil
 `) : '';
-    // v3.13.28: the unwrap blocks are emitted in the exact reverse of the
-    // randomized wrap order, so the textual layer sequence varies per build.
-    const layerUnwrap = tripleFirst ? doubleUnwrap + tripleUnwrap : tripleUnwrap + doubleUnwrap;
+    const quadUnwrap = quadInfo !== null ? (TR ? `
+s.qt=string.sub(s.pt,1,16)
+s.qn=string.sub(s.pt,17,28)
+s.qc=string.sub(s.pt,29)
+s.qk=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(quadInfo)})
+s.qo,s.qp=pcall(function() return ${decodeExpression}(s.qc,s.qk,s.qn,s.qt,${luaStr(quadAadLabel)}) end)
+if not s.qo then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+s.pt=s.qp
+s.qk=nil s.qt=nil s.qn=nil s.qc=nil s.qp=nil
+` : `
+local quadTag=string.sub(${names.plaintext},1,16)
+local quadNonce=string.sub(${names.plaintext},17,28)
+local quadCt=string.sub(${names.plaintext},29)
+local quadKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(quadInfo)})
+local quadOk,quadPlain=pcall(function() return ${decodeExpression}(quadCt,quadKey,quadNonce,quadTag,${luaStr(quadAadLabel)}) end)
+if not quadOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${names.plaintext}=quadPlain
+quadKey=nil quadTag=nil quadNonce=nil quadCt=nil quadPlain=nil
+`) : '';
+    // v3.13.28/v3.13.35: the unwrap blocks are emitted in the exact reverse
+    // of the randomized wrap order, so the textual layer sequence varies
+    // per build whatever the enabled layer set is.
+    const unwrapBlocks = { double: doubleUnwrap, triple: tripleUnwrap, quad: quadUnwrap };
+    const layerUnwrap = layerSteps.slice().reverse().map((step) => unwrapBlocks[step.unwrap]).join('');
 const rendered = `function()
 ${sharedSymbols ? '' : symbols.decoder + '\n'}${pieces.declarations.join('\n')}
 ${TR ? `local s={}

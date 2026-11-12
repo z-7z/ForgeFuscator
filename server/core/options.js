@@ -1,4 +1,4 @@
-const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, controlFlowPartial: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, stringSplit: false, compress: false, decoys: false, bogusFlow: false, seed: null, randomVM: false, doubleEncryption: false, tripleEncryption: false, antiEnvProbe: false, antiLogger: false, traceResistant: false, coroutineIsolate: false, integrityHmac: false, nativeExec: false, dumperGuard: false });
+const defaults = Object.freeze({ antiTamper: true, antiHook: false, renameVM: true, hideVM: true, hybrid: false, controlFlow: false, controlFlowPartial: false, runtimeLease: false, runtimeStateChain: true, lazyRegions: true, sensitiveProfiles: false, robloxMode: false, compact: false, antiDumper: false, antiConstant: false, stringSplit: false, compress: false, decoys: false, bogusFlow: false, seed: null, randomVM: false, doubleEncryption: false, tripleEncryption: false, quadrupleEncryption: false, antiEnvProbe: false, antiLogger: false, traceResistant: false, coroutineIsolate: false, integrityHmac: false, nativeExec: false, dumperGuard: false });
 // Ready-made option bundles. Every value must be a known boolean option;
 // presets never change defaults and are applied only when explicitly selected.
 const PRESETS = Object.freeze({
@@ -13,7 +13,7 @@ const PRESETS = Object.freeze({
 const PROTECTION_LEVELS = Object.freeze({
   fast: Object.freeze({ compact: true, compress: true }),
   balanced: Object.freeze({ ...PRESETS.balanced, antiEnvProbe: true }),
-  max: Object.freeze({ ...PRESETS.max, antiEnvProbe: true, randomVM: true, doubleEncryption: true, tripleEncryption: true, dumperGuard: true }),
+  max: Object.freeze({ ...PRESETS.max, antiEnvProbe: true, randomVM: true, doubleEncryption: true, tripleEncryption: true, quadrupleEncryption: true, dumperGuard: true }),
   roblox: Object.freeze({ ...PRESETS.roblox, antiEnvProbe: true, dumperGuard: true })
 });
 function normalizeOptions(options = {}) {
