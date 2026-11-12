@@ -6,8 +6,10 @@
 // v3.13.25: the guard is polymorphic per build. Identifier names and every
 // probe constant (buffer word, xor/rotate operands, pcall sentinel, byte pair)
 // are drawn from the build RNG, so the artifact carries no fixed numeric or
-// textual fingerprint of the guard. Error messages stay stable: they are the
-// user-facing contract asserted by tests. antiHook stays default off and
+// textual fingerprint of the guard. v3.13.37: the detection messages no
+// longer ship as plaintext either - each is rebuilt at runtime from a
+// per-build LCG-masked byte table, and the raised text is byte-for-byte
+// identical, so the stderr contracts asserted by tests keep passing. antiHook stays default off and
 // forced off in robloxMode (the guard references getfenv/setfenv identifiers
 // that restricted hosts reject).
 const rng = require('./rng');
@@ -40,11 +42,24 @@ function runtimeGuards() {
   const charA = String.fromCharCode(65 + rng.randomInt(26));
   const charB = String.fromCharCode(65 + rng.randomInt(26));
   const sentinel = 100 + rng.randomInt(900);
+  // v3.13.37 (stealth): per-build masked message literals.
+  const maskMsg = (text) => {
+    const seed = rng.randomBytes(4).readUInt32LE(0);
+    const mulA = 1 + 2 * rng.randomInt(0, 524287);
+    const addC = rng.randomBytes(4).readUInt32LE(0);
+    let st = seed;
+    const bytes = Array.from(Buffer.from(text, 'utf8'), (b) => { st = (st * mulA + addC) % 4294967296; return (b ^ st) >>> 0; });
+    const arr = identifier(), out = identifier(), chain = identifier(), idx = identifier();
+    return { varName: out, code: 'local ' + arr + '={' + bytes.join(',') + '} local ' + out + '=' + String.fromCharCode(39,39) + ' local ' + chain + '=' + seed + ' for ' + idx + '=1,' + bytes.length + ' do ' + chain + '=(' + chain + '*' + mulA + '+' + addC + ')%4294967296 ' + out + '=' + out + '..string.char(bit32.bxor(' + arr + '[' + idx + '],' + chain + ')) end' };
+  };
+  const mChanged = maskMsg('Runtime reference changed');
+  const mHook = maskMsg('Runtime hook detected');
+  const mFailed = maskMsg('Runtime check failed');
   const n = {
     type: identifier(), err: identifier(), pcall: identifier(),
     byte: identifier(), xor: identifier(), rotate: identifier(),
     create: identifier(), write: identifier(), read: identifier(),
-    changed: identifier(), hook: identifier(), failed: identifier(),
+    changed: mChanged.varName, hook: mHook.varName, failed: mFailed.varName,
     info: identifier(), hookRead: identifier(), refs: identifier(),
     current: identifier(), index: identifier(),
     ok: identifier(), origin: identifier(), buf: identifier(),
@@ -55,7 +70,7 @@ function runtimeGuards() {
   return `local ${n.type},${n.err},${n.pcall}=type,error,pcall
 local ${n.byte},${n.xor},${n.rotate}=string.byte,bit32.bxor,bit32.lrotate
 local ${n.create},${n.write},${n.read}=buffer.create,buffer.writeu32,buffer.readu32
-local ${n.changed},${n.hook},${n.failed}="Runtime reference changed","Runtime hook detected","Runtime check failed"
+${mChanged.code} ${mHook.code} ${mFailed.code}
 local ${n.info}=debug and debug.info
 local ${n.hookRead}=debug and debug.gethook
 local ${n.refs}={${refs}}

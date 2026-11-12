@@ -31,7 +31,23 @@ const RIGHTS_WATERMARK = "([[Protected by ForgeFuscator [v1.0] ]]):gsub('.+', (f
 const DEBUG_RUNTIME_ERRORS = process.env.OBFUSCATOR_DEBUG === '1';
 const LUAU_KEYWORDS = new Set(['and', 'break', 'continue', 'do', 'else', 'elseif', 'end', 'export', 'false', 'for', 'function', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while']);
 const LUAU_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[(=*)\[[\s\S]*?\]\1\]|[A-Za-z_][A-Za-z0-9_]*/g;
-const runtimeError = (code, original) => (DEBUG_RUNTIME_ERRORS ? original : `${code}: ${original}`);
+// v3.13.37 (stealth): error messages no longer ship as plaintext. Each
+// message is emitted as a per-build LCG-masked byte table rebuilt by a
+// tiny inline function at the error site, so the raised text is
+// byte-for-byte identical to the old literal while the artifact carries
+// none of the message strings. DEBUG_RUNTIME_ERRORS keeps the bare
+// original for local debugging runs.
+const runtimeError = (code, original) => {
+  const message = DEBUG_RUNTIME_ERRORS ? original : `${code}: ${original}`;
+  const mSeed = buildRng.randomBytes(4).readUInt32LE(0);
+  const mMulA = 1 + 2 * buildRng.randomInt(0, 524287);
+  const mAddC = buildRng.randomBytes(4).readUInt32LE(0);
+  let mSt = mSeed;
+  const mBytes = Array.from(Buffer.from(message, 'utf8'), (b) => { mSt = (Math.imul(mSt, mMulA) + mAddC) >>> 0; return (b ^ mSt) >>> 0; });
+  const rn = () => 'e' + buildRng.randomBytes(3).toString('hex');
+  const ea = rn(), eo = rn(), ec = rn(), ex = rn();
+  return `(function() local ${ea}={${mBytes.join(',')}} local ${eo}='' local ${ec}=${mSeed} for ${ex}=1,${mBytes.length} do ${ec}=(${ec}*${mMulA}+${mAddC})%4294967296 ${eo}=${eo}..string.char(bit32.bxor(${ea}[${ex}],${ec})) end return ${eo} end)()`;
+};
 let vmRuntimeSource = null;
 let aeadTemplate = null;
 let aeadConstants = null;
@@ -421,14 +437,14 @@ function obfuscate(source, options) {
     const decodeExpression = role === 'engine' || role === 'verifier' || !internalDecoderReady ? decoderName : `((engine and engine[${slots.decrypt}]) or ${decoderName})`;
     const keyRef = (TR && isDerivedPayload) ? 's.k' : 'reconstructedKey';
     const decryptCall = TR ? (config.antiTamper ? `s.ok,s.pt=pcall(function() return ${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a) end)
-if not s.ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `s.pt=${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a)`) : (config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
-if not ok then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`);
+if not s.ok then error(${runtimeError('E53', 'Integrity check failed')},0) end` : `s.pt=${decodeExpression}(s.ct,${keyRef},s.n,s.t,s.a)`) : (config.antiTamper ? `local ok,${names.plaintext}=pcall(function() return ${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad}) end)
+if not ok then error(${runtimeError('E53', 'Integrity check failed')},0) end` : `local ${names.plaintext}=${decodeExpression}(${names.ciphertext},reconstructedKey,${names.nonce},${names.tag},${names.aad})`);
         const doubleUnwrap = innerInfo !== null ? (TR ? `s.it=string.sub(s.pt,1,16)
 s.inn=string.sub(s.pt,17,28)
 s.ic=string.sub(s.pt,29)
 s.ik=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
 s.io,s.ip=pcall(function() return ${decodeExpression}(s.ic,s.ik,s.inn,s.it,${luaStr(doubleAadLabel)}) end)
-if not s.io then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not s.io then error(${runtimeError('E53', 'Integrity check failed')},0) end
 s.pt=s.ip
 s.ik=nil s.it=nil s.inn=nil s.ic=nil s.ip=nil
 ` : `local innerTag=string.sub(${names.plaintext},1,16)
@@ -436,7 +452,7 @@ local innerNonce=string.sub(${names.plaintext},17,28)
 local innerCt=string.sub(${names.plaintext},29)
 local innerKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(innerInfo)})
 local innerOk,innerPlain=pcall(function() return ${decodeExpression}(innerCt,innerKey,innerNonce,innerTag,${luaStr(doubleAadLabel)}) end)
-if not innerOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not innerOk then error(${runtimeError('E53', 'Integrity check failed')},0) end
 ${names.plaintext}=innerPlain
 innerKey=nil innerTag=nil innerNonce=nil innerCt=nil innerPlain=nil
 `) : '';
@@ -446,7 +462,7 @@ s.tn=string.sub(s.pt,17,28)
 s.tc=string.sub(s.pt,29)
 s.tk=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
 s.to,s.tp=pcall(function() return ${decodeExpression}(s.tc,s.tk,s.tn,s.tt,${luaStr(tripleAadLabel)}) end)
-if not s.to then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not s.to then error(${runtimeError('E53', 'Integrity check failed')},0) end
 s.pt=s.tp
 s.tk=nil s.tt=nil s.tn=nil s.tc=nil s.tp=nil
 ` : `
@@ -455,7 +471,7 @@ local tripleNonce=string.sub(${names.plaintext},17,28)
 local tripleCt=string.sub(${names.plaintext},29)
 local tripleKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(tripleInfo)})
 local tripleOk,triplePlain=pcall(function() return ${decodeExpression}(tripleCt,tripleKey,tripleNonce,tripleTag,${luaStr(tripleAadLabel)}) end)
-if not tripleOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not tripleOk then error(${runtimeError('E53', 'Integrity check failed')},0) end
 ${names.plaintext}=triplePlain
 tripleKey=nil tripleTag=nil tripleNonce=nil tripleCt=nil triplePlain=nil
 `) : '';
@@ -465,7 +481,7 @@ s.qn=string.sub(s.pt,17,28)
 s.qc=string.sub(s.pt,29)
 s.qk=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(quadInfo)})
 s.qo,s.qp=pcall(function() return ${decodeExpression}(s.qc,s.qk,s.qn,s.qt,${luaStr(quadAadLabel)}) end)
-if not s.qo then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not s.qo then error(${runtimeError('E53', 'Integrity check failed')},0) end
 s.pt=s.qp
 s.qk=nil s.qt=nil s.qn=nil s.qc=nil s.qp=nil
 ` : `
@@ -474,7 +490,7 @@ local quadNonce=string.sub(${names.plaintext},17,28)
 local quadCt=string.sub(${names.plaintext},29)
 local quadKey=${runtimeNames.kdf}(${runtimeNames.derived},${luaStr(chunkSalt)},${luaStr(quadInfo)})
 local quadOk,quadPlain=pcall(function() return ${decodeExpression}(quadCt,quadKey,quadNonce,quadTag,${luaStr(quadAadLabel)}) end)
-if not quadOk then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+if not quadOk then error(${runtimeError('E53', 'Integrity check failed')},0) end
 ${names.plaintext}=quadPlain
 quadKey=nil quadTag=nil quadNonce=nil quadCt=nil quadPlain=nil
 `) : '';
@@ -493,12 +509,12 @@ local ${names.nonce}=${values[1]}
 local ${names.tag}=${values[2]}
 local ${names.aad}=${values[3]}
 ${pieces.assemble}`}
-${config.bogusFlow ? `if string.len(${TR ? 's.a' : names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${config.bogusFlow ? `if string.len(${TR ? 's.a' : names.aad})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error(${runtimeError('E53', 'Integrity check failed')},0) end` : ''}
 ${decryptCall}
 ${TR ? 's.k=nil' : 'reconstructedKey=nil'}
-${config.bogusFlow ? `if string.len(${TR ? 's.pt' : names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+${config.bogusFlow ? `if string.len(${TR ? 's.pt' : names.plaintext})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then error(${runtimeError('E53', 'Integrity check failed')},0) end` : ''}
 ${layerUnwrap}${config.compress ? `${TR ? 's.pt' : names.plaintext}=${runtimeNames.inflate}(${TR ? 's.pt' : names.plaintext})` : ''}
-${config.antiTamper ? `if #${TR ? 's.pt' : names.plaintext}~=${header.length + bytes.length} or string.sub(${TR ? 's.pt' : names.plaintext},1,${header.length})~=${luaStr(header)} then error("${runtimeError('E53', 'Integrity check failed')}",0) end
+${config.antiTamper ? `if #${TR ? 's.pt' : names.plaintext}~=${header.length + bytes.length} or string.sub(${TR ? 's.pt' : names.plaintext},1,${header.length})~=${luaStr(header)} then error(${runtimeError('E53', 'Integrity check failed')},0) end
 ${TR ? 's.pt' : names.plaintext}=string.sub(${TR ? 's.pt' : names.plaintext},${header.length + 1})` : ''}
 ${TR ? `local result=s.pt
 s=nil
@@ -586,9 +602,9 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // previous `return function(...)...end` wrapper returned the check closure
   // uninvoked, so a patched bootstrap state silently passed (latent since
   // v3.13.17, masked by the CI green lie).
-  const integrityID = useIntegrityHmac ? seal(compile(`local sd,ts,od,cn,bd=... if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error("${runtimeError('E70', 'Integrity manifest mismatch')}",0) end`), 'integrity', integritySlot) : null;
+  const integrityID = useIntegrityHmac ? seal(compile(`local sd,ts,od,cn,bd=... if sd~=${stateSeed} or ts~=${terminalState} or od~=${luaStr(runtimeOrder.join(','))} or cn~=${runtimeOrder.length} or bd~=${runtimeOrder.length + terminalCount} then error(${runtimeError('E70', 'Integrity manifest mismatch')},0) end`), 'integrity', integritySlot) : null;
   const antiHook = config.antiHook ? runtimeGuards() : '';
-  const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error("' + runtimeError('E63', 'Environment logger detected') + '",0) end end' : '';
+  const envProbeGuard = config.antiEnvProbe ? 'local capturedEnvFuncs={string.sub,string.byte,string.len,string.rep,table.concat,buffer.readu8,buffer.tostring,os.clock}\nlocal function verifyEnv() if string.sub~=capturedEnvFuncs[1] or string.byte~=capturedEnvFuncs[2] or string.len~=capturedEnvFuncs[3] or string.rep~=capturedEnvFuncs[4] or table.concat~=capturedEnvFuncs[5] or buffer.readu8~=capturedEnvFuncs[6] or buffer.tostring~=capturedEnvFuncs[7] or os.clock~=capturedEnvFuncs[8] then error(' + runtimeError('E63', 'Environment logger detected') + ',0) end end' : '';
     // v3.13 antiLogger: detect sandbox loggers that wrap environment functions.
   // Hooked calls lose Luau's builtin identity and pay per-call overhead; a
   // relative timing probe (vs an arithmetic baseline, never an absolute
@@ -598,6 +614,21 @@ end,[${slots.load}]=api.luau_load,[${slots.decrypt}]=api.decrypt,[${slots.assemb
   // v3.13.28: the timing probe averages 3 baseline/probe samples and widens
   // the tolerance margin (x150 + 0.15) so loaded hosts stay quiet.
   const antiLoggerDecoys = config.antiLogger ? [Buffer.from(buildRng.randomBytes(10)).toString('hex'), Buffer.from(buildRng.randomBytes(10)).toString('hex')] : null;
+  // v3.13.37 (stealth): the decoy print literals no longer ship as
+  // plaintext. Each decoy line is rebuilt at runtime from a per-build
+  // LCG-masked byte table (the same technique as the dumperGuard masks),
+  // so the artifact carries no [session] token fingerprint.
+  const maskRunText = (text) => {
+    const mSeed = buildRng.randomBytes(4).readUInt32LE(0);
+    const mMulA = 1 + 2 * buildRng.randomInt(0, 524287);
+    const mAddC = buildRng.randomBytes(4).readUInt32LE(0);
+    let mSt = mSeed;
+    const mBytes = Array.from(Buffer.from(text, 'utf8'), (b) => { mSt = (mSt * mMulA + mAddC) % 4294967296; return (b ^ mSt) >>> 0; });
+    const mk = () => 'l' + buildRng.randomBytes(3).toString('hex');
+    const mArr = mk(), mOut = mk(), mChain = mk(), mIdx = mk();
+    return { varName: mOut, code: 'local ' + mArr + '={' + mBytes.join(',') + '} local ' + mOut + '=' + String.fromCharCode(39,39) + ' local ' + mChain + '=' + mSeed + ' for ' + mIdx + '=1,' + mBytes.length + ' do ' + mChain + '=(' + mChain + '*' + mMulA + '+' + mAddC + ')%4294967296 ' + mOut + '=' + mOut + '..string.char(bit32.bxor(' + mArr + '[' + mIdx + '],' + mChain + ')) end' };
+  };
+  const antiLoggerDecoyMsgs = config.antiLogger ? [maskRunText('[session] token:' + antiLoggerDecoys[0]), maskRunText('[session] token:' + antiLoggerDecoys[1])] : null;
   // v3.13.29: the probe's textual constants (probe char, loop length,
   // sentinel byte) are drawn per build so artifacts carry no fixed
   // fingerprint of the guard, and a second relative timing probe runs on
@@ -623,8 +654,10 @@ if string.find(lid1,"builtin",1,true)==nil and string.find(lid1,"0x",1,true)==ni
 if string.find(lid2,"builtin",1,true)==nil and string.find(lid2,"0x",1,true)==nil then loggerHit=true end
 if loggerHit then
 for li=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[li]=nil end
-print("[session] token:${antiLoggerDecoys[0]}")
-print("[session] token:${antiLoggerDecoys[1]}")
+${antiLoggerDecoyMsgs[0].code}
+print(${antiLoggerDecoyMsgs[0].varName})
+${antiLoggerDecoyMsgs[1].code}
+print(${antiLoggerDecoyMsgs[1].varName})
 error(string.rep(string.char(${loggerSentinel}),64),0)
 end
 end` : '';
@@ -702,13 +735,13 @@ end` : '';
   const memoryWipe = config.antiDumper ? `engine=nil settings=nil ${runtimeNames.kdf}=nil ${runtimeNames.derived}=nil ${bootstrapKeyName}=nil ${decoderName}=nil${config.compress ? ' ' + runtimeNames.inflate + '=nil' : ''} for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end` : '';
   const checkpoint = [config.antiHook ? 'verifyRuntime()' : '', config.antiEnvProbe ? 'verifyEnv()' : '', config.antiLogger ? 'verifyLogger()' : ''].filter(Boolean).join(' ');
   const leaseGate = config.runtimeLease ? `local leaseGate=environment[${luaStr(Buffer.from('__luau_obfuscator_lease'))}]
-if type(leaseGate)~="function" then error("${runtimeError('E61', 'Runtime lease adapter unavailable')}",0) end
-if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error("${runtimeError('E62', 'Runtime lease rejected')}",0) end` : '';
+if type(leaseGate)~="function" then error(${runtimeError('E61', 'Runtime lease adapter unavailable')},0) end
+if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))})~=true then error(${runtimeError('E62', 'Runtime lease rejected')},0) end` : '';
   const makeFiller = () => {
     if (!config.decoys) return 'function() return "" end';
     const junk = buildRng.randomBytes(40 + (buildRng.randomBytes(1)[0] % 41));
     const wrongLen = junk.length + 1 + (buildRng.randomBytes(1)[0] % 17);
-    return `function() local b=${luaStr(junk)} if #b~=${wrongLen} then error("${runtimeError('E53', 'Integrity check failed')}",0) end return b end`;
+    return `function() local b=${luaStr(junk)} if #b~=${wrongLen} then error(${runtimeError('E53', 'Integrity check failed')},0) end return b end`;
   };
   while (chunks.length < chunkTarget) chunks.push(makeFiller());
   for (let i = 0; i < chunks.length; i++) if (!chunks[i]) chunks[i] = makeFiller();
@@ -716,16 +749,16 @@ if leaseGate(${luaStr(Buffer.from(buildID))},${luaStr(Buffer.from(payloadHash))}
   // v3.13.18: native entry load — used only when useNativeExec; otherwise the
   // payload keeps running through the custom bytecode VM engine.
   const nativeEntryLoad = useNativeExec ? `local nativeLoader=environment[${luaStr(Buffer.from('loadstring'))}]
-if type(nativeLoader)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E75', 'Native execution requires source loadstring; disable nativeExec on restricted hosts')}",0) end
+if type(nativeLoader)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E75', 'Native execution requires source loadstring; disable nativeExec on restricted hosts')},0) end
 local entry,message=nativeLoader(${runtimeNames.take}(${payloadID}))
-if type(entry)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(message or "${runtimeError('E76', 'Native load failed')}",0) end
+if type(entry)~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(message or ${runtimeError('E76', 'Native load failed')},0) end
 setfenv(entry,environment)` : null;
   // Field names on the returned engine must match names inside encrypted source.
   const engineFactory = config.hideVM ? `local loader=environment[${luaStr(Buffer.from('loadstring'))}]
-	if type(loader)~="function" then error("${runtimeError('E17', 'Hidden VM requires source loadstring; use hideVM=false on restricted hosts')}",0) end
+	if type(loader)~="function" then error(${runtimeError('E17', 'Hidden VM requires source loadstring; use hideVM=false on restricted hosts')},0) end
 	local factory,message=loader(${runtimeNames.take}(${engineID ?? 0}))
 ${checkpoint}
-if type(factory)~="function" then error(message or "${runtimeError('E21', 'VM load failed')}",0) end
+if type(factory)~="function" then error(message or ${runtimeError('E21', 'VM load failed')},0) end
 setfenv(factory,environment)
 engine=factory()` : `engine=(function() ${engineSource} end)()`;
   let body = `${dumperGuard}
@@ -752,22 +785,22 @@ ${antiLoggerGuard}
 local function ${runtimeNames.take}(index)
 ${checkpoint}
 ${config.traceResistant ? 'box.nr=box.cr+1' : 'local nextRead=chunkReads+1'}
-${config.antiDumper ? `if os.clock()-${runtimeNames.timer}>${timerThreshold} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E46', 'Runtime exceeded expected time budget')}",0) end` : ''}
+${config.antiDumper ? `if os.clock()-${runtimeNames.timer}>${timerThreshold} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E46', 'Runtime exceeded expected time budget')},0) end` : ''}
 if ${config.traceResistant ? 'box.nr' : 'nextRead'}<=#expectedOrder then
-if index~=expectedOrder[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0) end
+if index~=expectedOrder[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E44', 'Invalid envelope order')},0) end
 ${config.runtimeStateChain ? `${config.traceResistant ? 'box.st' : 'state'}=((bit32.bxor(${config.traceResistant ? 'box.st' : 'state'},index)*1664525)+1013904223)%4294967296
-if ${config.traceResistant ? 'box.st' : 'state'}~=expectedState[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0) end` : ''}
-elseif ${config.traceResistant ? 'box.nr' : 'nextRead'}>chunkBudget or (index~=terminalA and index~=terminalB) then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E44', 'Invalid envelope order')}",0)${config.runtimeStateChain ? `
-elseif ${config.traceResistant ? 'box.st' : 'state'}~=${terminalState} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E45', 'Invalid envelope state')}",0)` : ''} end
+if ${config.traceResistant ? 'box.st' : 'state'}~=expectedState[${config.traceResistant ? 'box.nr' : 'nextRead'}] then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E45', 'Invalid envelope state')},0) end` : ''}
+elseif ${config.traceResistant ? 'box.nr' : 'nextRead'}>chunkBudget or (index~=terminalA and index~=terminalB) then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E44', 'Invalid envelope order')},0)${config.runtimeStateChain ? `
+elseif ${config.traceResistant ? 'box.st' : 'state'}~=${terminalState} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E45', 'Invalid envelope state')},0)` : ''} end
 ${config.traceResistant ? `box.cr=box.nr
 box.rd=${runtimeNames.chunks}[index]` : `chunkReads=nextRead
 local read=${runtimeNames.chunks}[index]`}
-if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
+if type(${config.traceResistant ? 'box.rd' : 'read'})~="function" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E42', 'Invalid envelope state')},0) end
 ${config.antiDumper ? `${runtimeNames.chunks}[index]=function() local djj={${sinkholeJunk.map((j) => luaStr(j)).join(',')}} return djj[1+(index%4)] end` : `${runtimeNames.chunks}[index]=nil`}
 ${config.traceResistant ? `box.ok,box.bt=pcall(box.rd) if not box.ok then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(box.bt,0) end` : `local readOk,bytes=pcall(read) if not readOk then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(bytes,0) end`}
 ${checkpoint}
-if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E42', 'Invalid envelope state')}",0) end
-${config.bogusFlow ? `if string.len(${config.traceResistant ? 'box.bt' : 'bytes'})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error("${runtimeError('E53', 'Integrity check failed')}",0) end` : ''}
+if type(${config.traceResistant ? 'box.bt' : 'bytes'})~="string" then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E42', 'Invalid envelope state')},0) end
+${config.bogusFlow ? `if string.len(${config.traceResistant ? 'box.bt' : 'bytes'})*0==${1 + (buildRng.randomBytes(1)[0] % 254)} then for i=1,#${runtimeNames.chunks} do ${runtimeNames.chunks}[i]=nil end error(${runtimeError('E53', 'Integrity check failed')},0) end` : ''}
 ${config.traceResistant && config.antiDumper ? 'box.ot=box.bt box.rd=nil box.bt=nil return box.ot' : `return ${config.traceResistant ? 'box.bt' : 'bytes'}`}
 end
 local engine,settings
@@ -792,7 +825,7 @@ local nativeEnvironment=setmetatable({},{__index=environment,__newindex=environm
 local sensitive={}
 nativeEnvironment.__xor_bridge=function(index,...)
 local fn=sensitive[index]
-if type(fn)~="function" then error("${runtimeError('E47', 'Invalid sensitive region')}",0) end
+if type(fn)~="function" then error(${runtimeError('E47', 'Invalid sensitive region')},0) end
 return fn(...)
 end
 ${regionIDs.map((id, i) => `sensitive[${i + 1}]=interpret(${runtimeNames.take}(${id}),nativeEnvironment)`).join('\n')}
@@ -807,11 +840,11 @@ entry,message=nativeLoader(${runtimeNames.take}(${payloadID}),nativeEnvironment)
 else
 ${runtimeNames.chunks}[${payloadID}]=nil
 local sourceLoader=environment[${luaStr(Buffer.from('loadstring'))}]
-if type(sourceLoader)~="function" then error("${runtimeError('E31', 'Hybrid requires a native host adapter or source loadstring')}",0) end
+if type(sourceLoader)~="function" then error(${runtimeError('E31', 'Hybrid requires a native host adapter or source loadstring')},0) end
 entry,message=sourceLoader(${runtimeNames.take}(${sourceID}))
 if type(entry)=="function" then setfenv(entry,nativeEnvironment) end
 end
-if type(entry)~="function" then error(message or "${runtimeError('E58', 'Native code load failed')}",0) end
+if type(entry)~="function" then error(message or ${runtimeError('E58', 'Native code load failed')},0) end
 ${memoryWipe}
 ${checkpoint}
 ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(...)" : "return entry(...)"}`;

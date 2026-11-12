@@ -14,8 +14,10 @@ test('VM compiler compiles assignments, arithmetic and print', () => {
 test('VM compiler rejects unsupported sources', () => {
   // v3.13.20 made table constructors a supported subset member
   assert.notEqual(compileVmProgram('local t={1,2}'), null);
-  // multi-assign is still outside the subset
-  assert.equal(compileVmProgram('local a, b = 1, 2'), null);
+  // v3.13.37 made plain multi-assign (up to 8 names) a supported subset member
+  assert.notEqual(compileVmProgram('local a, b = 1, 2'), null);
+  // more than 8 names is still outside the subset
+  assert.equal(compileVmProgram('local a,b,c,d,e,f,g,h,i = 1,2,3,4,5,6,7,8,9'), null);
   // v3.13.22 made generic for a supported subset member
   assert.notEqual(compileVmProgram('for k,v in pairs(t) do end'), null);
   // four loop variables are still outside the subset
