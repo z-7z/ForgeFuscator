@@ -30,7 +30,7 @@ test('v3.13.38: byte stream decodes only through the ARX inverse', () => {
   assert.equal(decoded[0], profile.opcode.PUSH_NUMBER);
   assert.equal(decoded[1], 1);
   assert.equal(decoded[2], 50);
-  assert.equal(decoded[3], profile.opcode.LOAD_VAR);
+  assert.equal(decoded[3], profile.opcode.STORE_VAR);
   // the old xor-only decode must NOT recover the stream
   let s2 = profile.maskSeed >>> 0, m2 = (profile.morphSeed || 0) >>> 0;
   const naive = Array.from(bytes, b => { s2 = (Math.imul(s2, 1664525) + 1013904223) >>> 0; m2 = (Math.imul(m2, profile.morphA || 1664527) + (profile.morphC || 0)) >>> 0; return b ^ (s2 & 255) ^ (m2 & 255); });
