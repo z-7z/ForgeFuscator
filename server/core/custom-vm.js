@@ -10,6 +10,11 @@ const rng = require('./rng');
 
 const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN', 'FOR_IN', 'CALL_TUPLE'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
+// v3.13.36: compound assignment sugar (+=, -=, *=, /=, %=, ..=). Pure
+// parser desugaring — a += b compiles to the same opcode stream as
+// a = a + b, so no new opcodes, no register-file changes, no dispatch
+// changes and the trace-resistant invariants are untouched.
+const COMPOUND_OPS = { '+=': 'ADD', '-=': 'SUB', '*=': 'MUL', '/=': 'DIV', '%=': 'MOD', '..=': 'CONCAT' };
 
 function tokenize(source) {
   const tokens = [];
@@ -49,9 +54,16 @@ function tokenize(source) {
       if (!m) return null;
       tokens.push({ t: 'id', v: m[0] }); i += m[0].length; continue;
     }
-    if (ch === '.' && source[i + 1] === '.') { tokens.push({ t: '..', v: '..' }); i += 2; continue; }
+    if (ch === '.' && source[i + 1] === '.') {
+      if (source[i + 2] === '=') { tokens.push({ t: '..=', v: '..=' }); i += 3; continue; }
+      tokens.push({ t: '..', v: '..' }); i += 2; continue;
+    }
     if (ch === '.') { tokens.push({ t: '.', v: '.' }); i++; continue; }
-    if ('+-*/%'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if ('+-*/%'.includes(ch)) {
+      // v3.13.36: compound assignment operators tokenized as one unit.
+      if (source[i + 1] === '=') { tokens.push({ t: ch + '=', v: ch + '=' }); i += 2; continue; }
+      tokens.push({ t: ch, v: ch }); i++; continue;
+    }
     if (ch === '{' || ch === '}') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === '[' || ch === ']') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === '#') { tokens.push({ t: '#', v: '#' }); i++; continue; }
@@ -723,6 +735,110 @@ function compileVmProgram(source) {
       return;
     }
   }
+  // v3.13.36: compound-assignment lookahead. Walks a prefix-access chain
+  // (mixed '.' / '[' with balanced brackets) and claims the statement only
+  // when the chain terminates at a compound operator; plain 'a op= b'
+  // claims directly. Pure '=' / index assignments keep their own handlers.
+  function isCompoundAhead() {
+    let q = S.p + 1;
+    for (;;) {
+      const a = tokens[q];
+      if (a && a.t === '.' && tokens[q + 1] && tokens[q + 1].t === 'id') { q += 2; continue; }
+      if (a && a.t === '[') {
+        let depth = 0;
+        while (tokens[q]) {
+          if (tokens[q].t === '[') { depth++; q++; continue; }
+          if (tokens[q].t === ']') { depth--; q++; if (depth === 0) break; continue; }
+          q++;
+        }
+        if (depth !== 0) return false;
+        continue;
+      }
+      return !!(a && COMPOUND_OPS[a.t] !== undefined);
+    }
+  }
+  // v3.13.36: desugar 'target op= rhs' into read-modify-write with the
+  // existing opcode set. Plain variables reuse LOAD_VAR/GET_GLOBAL +
+  // STORE_VAR; accessor chains park the final object and key in hidden
+  // register slots so the [obj, key, value] SET_PROP shape is preserved.
+  function parseCompoundAssign() {
+    const rootTok = peek();
+    if (!rootTok || rootTok.t !== 'id' || KEYWORDS.has(rootTok.v)) { S.failed = true; return; }
+    if (cur.vars.has(rootTok.v)) cur.ops.push({ op: 'LOAD_VAR', idx: cur.vars.get(rootTok.v) });
+    else cur.ops.push({ op: 'GET_GLOBAL', idx: cur.globalIndex(rootTok.v) });
+    S.p++;
+    const first = peek();
+    if (first && COMPOUND_OPS[first.t] !== undefined) {
+      // Plain variable: read-modify-write directly through STORE_VAR.
+      S.p++;
+      parseAndOr();
+      if (S.failed) return;
+      cur.ops.push({ op: COMPOUND_OPS[first.t] });
+      cur.ops.push({ op: 'STORE_VAR', idx: newVar(rootTok.v) });
+      return;
+    }
+    if (!first || (first.t !== '.' && first.t !== '[')) { S.failed = true; return; }
+    const base = '__cmp_' + cur.labelCounter++;
+    const itObj = newVar(base + '_o');
+    const itKey = newVar(base + '_k');
+    const itRes = newVar(base + '_r');
+    for (;;) {
+      const t = peek();
+      if (!t) { S.failed = true; return; }
+      if (t.t === '.') {
+        const nt = tokens[S.p + 1];
+        if (!nt || nt.t !== 'id' || KEYWORDS.has(nt.v)) { S.failed = true; return; }
+        const nxt = tokens[S.p + 2];
+        if (nxt && COMPOUND_OPS[nxt.t] !== undefined) {
+          S.p += 2;
+          cur.ops.push({ op: 'STORE_VAR', idx: itObj });
+          cur.ops.push({ op: 'PUSH_STRING', text: nt.v });
+          cur.ops.push({ op: 'STORE_VAR', idx: itKey });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itObj });
+          cur.ops.push({ op: 'PUSH_STRING', text: nt.v });
+          cur.ops.push({ op: 'GET_PROP' });
+          S.p++;
+          parseAndOr();
+          if (S.failed) return;
+          cur.ops.push({ op: COMPOUND_OPS[nxt.t] });
+          cur.ops.push({ op: 'STORE_VAR', idx: itRes });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itObj });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itKey });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itRes });
+          cur.ops.push({ op: 'SET_PROP' });
+          return;
+        }
+        cur.ops.push({ op: 'PUSH_STRING', text: nt.v });
+        cur.ops.push({ op: 'GET_PROP' });
+        S.p += 2;
+      } else if (t.t === '[') {
+        S.p++;
+        parseAndOr();
+        expect(']');
+        if (S.failed) return;
+        const nxt = peek();
+        if (nxt && COMPOUND_OPS[nxt.t] !== undefined) {
+          // Stack holds [obj, key]: park both in hidden slots, rewrite.
+          cur.ops.push({ op: 'STORE_VAR', idx: itKey });
+          cur.ops.push({ op: 'STORE_VAR', idx: itObj });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itObj });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itKey });
+          cur.ops.push({ op: 'GET_PROP' });
+          S.p++;
+          parseAndOr();
+          if (S.failed) return;
+          cur.ops.push({ op: COMPOUND_OPS[nxt.t] });
+          cur.ops.push({ op: 'STORE_VAR', idx: itRes });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itObj });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itKey });
+          cur.ops.push({ op: 'LOAD_VAR', idx: itRes });
+          cur.ops.push({ op: 'SET_PROP' });
+          return;
+        }
+        cur.ops.push({ op: 'GET_PROP' });
+      } else { S.failed = true; return; }
+    }
+  }
   function parseStatement() {
     if (S.failed) return;
     const tok = peek();
@@ -791,6 +907,10 @@ function compileVmProgram(source) {
       if (S.failed) return;
       cur.ops.push({ op: 'CALL', count });
       cur.ops.push({ op: 'POP' });
+      return;
+    }
+    if (tokens[S.p + 1] && isCompoundAhead()) {
+      parseCompoundAssign();
       return;
     }
     if (tokens[S.p + 1] && (tokens[S.p + 1].t === '[' || tokens[S.p + 1].t === '.') && isIndexAssignAhead()) {
