@@ -69,7 +69,7 @@ function remapBytecodeOpcodes(bytes, perm) {
   const varint = () => { let v = 0; for (let s = 0; s < 5; s++) { const b = u8(); v += (b & 0x7f) * Math.pow(2, 7 * s); if ((b & 0x80) === 0) break; } return v; };
   const typesVersion = u8();
   const stringCount = varint();
-  for (let i = 0; i < stringCount; i++) pos += varint();
+  for (let i = 0; i < stringCount; i++) { const len = varint(); pos += len; } // length varint + string bytes, exactly like the deserializer's readstring
   if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } } // u8() throws past the buffer end, so a desynced walk fails fast instead of spinning forever
   const protoCount = varint();
   for (let p = 0; p < protoCount; p++) {
@@ -86,7 +86,7 @@ function remapBytecodeOpcodes(bytes, perm) {
       const op = word & 0xff;
       const mode = modes[op];
       if (!mode) throw new Error('opcode remap: unknown opcode ' + op + ' at byte ' + pos);
-      buf.writeUInt32LE((word & 0xffffff00) | (perm[op] & 0xff), pos);
+      buf.writeUInt32LE(((word & 0xffffff00) | (perm[op] & 0xff)) >>> 0, pos);
       if (mode.usesAux) auxNext = true;
       pos += 4;
     }
