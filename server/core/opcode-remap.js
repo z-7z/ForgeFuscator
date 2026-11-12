@@ -57,14 +57,10 @@ function invertPermutation(perm) {
 // The walk mirrors the engine's deserializer (runtime/vm.lua luau_deserialize,
 // bytecode version 14) SECTION BY SECTION — constants, proto refs, debug and
 // line info included — and asserts it lands exactly where the deserializer
-// lands at the end of every proto (tailStart + tailLen) and at the end of the
-// buffer, so a format drift fails the build instead of corrupting chunks.
+// lands at the end of every proto (tailStart + tailLen) and at the end of
+// the buffer, so a format drift fails the build instead of corrupting chunks.
 function remapBytecodeOpcodes(bytes, perm) {
-  const trace = [];
-  let buf = null;
-  try {
-  buf = Buffer.from(bytes);
-  const mark = (name) => { trace.push(name + '@' + pos); };
+  const buf = Buffer.from(bytes);
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
   let pos = 1;
@@ -72,30 +68,23 @@ function remapBytecodeOpcodes(bytes, perm) {
   const varint = () => { let v = 0; for (let s = 0; s < 5; s++) { const b = u8(); v += (b & 0x7f) * Math.pow(2, 7 * s); if ((b & 0x80) === 0) break; } return v; };
   const varint64 = () => { for (let n = 0; n < 10; n++) { const b = u8(); if (b < 0x80) return; } throw new Error('opcode remap: 64-bit varint too long at byte ' + pos); };
   const u32 = () => { if (pos + 4 > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); const v = buf.readUInt32LE(pos); pos += 4; return v; };
-  const f32 = () => { if (pos + 4 > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); pos += 4; };
-  mark('typesVersion');
+  const skip = (n) => { if (pos + n > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); pos += n; };
   const typesVersion = u8();
-  mark('stringCount');
   const stringCount = varint();
-  const stringLens = [];
-  for (let i = 0; i < stringCount; i++) { const len = varint(); stringLens.push(len); pos += len; } // length varint + string bytes, like the deserializer's readstring
-  mark('types:' + stringLens.join('.'));
+  for (let i = 0; i < stringCount; i++) { const len = varint(); pos += len; } // length varint + string bytes, like the deserializer's readstring
   if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } }
-  mark('protoCount');
   const protoCount = varint();
   for (let p = 0; p < protoCount; p++) {
-    mark('proto' + p);
     const tailLen = varint(); // proto total length (version >= 12)
     const tailStart = pos;
     u8(); u8(); u8(); u8(); // maxstacksize, numparams, nups, isvararg
     const bytecodeid = u8(); // version >= 4
-    const blobLen = varint(); // proto-private blob the deserializer skips (temp var: pos += varint() would reuse the stale pos)
+    const blobLen = varint(); // proto-private blob the deserializer skips
     pos += blobLen;
-    const sizecode = varint(); // total u32 words: instructions + aux slots
-    mark('hdr' + tailLen + '/sc' + sizecode);
+    const sizecode = varint(); // total u32 words: instructions + aux slots (an aux word consumes an iteration slot, like the deserializer)
     let auxNext = false;
     for (let i = 0; i < sizecode; i++) {
-      if (auxNext) { auxNext = false; pos += 4; continue; } // aux word follows its instruction, never remapped
+      if (auxNext) { auxNext = false; skip(4); continue; } // aux word follows its instruction, never remapped
       const wordPos = pos;
       const word = u32();
       const op = word & 0xff;
@@ -105,22 +94,21 @@ function remapBytecodeOpcodes(bytes, perm) {
       if (mode.usesAux) auxNext = true;
     }
     // constants, exactly like the deserializer's constant loop
-    mark('codeEnd');
     const sizek = varint();
     for (let c = 0; c < sizek; c++) {
       const tag = u8();
       if (tag === 0) { /* nil */ }
       else if (tag === 1) u8();
-      else if (tag === 2) f32();
+      else if (tag === 2) skip(8); // f64
       else if (tag === 3) varint(); // string ref
       else if (tag === 4) u32();
       else if (tag === 5) { const n = varint(); for (let i = 0; i < n; i++) varint(); }
       else if (tag === 6) varint();
-      else if (tag === 7) { f32(); f32(); f32(); f32(); } // compiler writes 4-float vectors
+      else if (tag === 7) skip(16); // vector: 4 x f32
       else if (tag === 8) { const n = varint(); for (let i = 0; i < n; i++) { varint(); u32(); } }
       else if (tag === 9) { u8(); varint64(); }
       else if (tag === 10) { varint(); const pc = varint(); const mc = varint(); for (let i = 0; i < pc + mc; i++) varint(); }
-      else if (tag === 11) { f32(); f32(); f32(); f32(); }
+      else if (tag === 11) skip(32); // vector: 4 x f64
       else throw new Error('opcode remap: unknown constant tag ' + tag + ' in proto ' + p + ' at byte ' + (pos - 1));
     }
     const sizep = varint();
@@ -146,10 +134,7 @@ function remapBytecodeOpcodes(bytes, perm) {
   }
   varint(); // main proto index
   if (pos !== buf.length) throw new Error('opcode remap: walk finished at ' + pos + ' but buffer has ' + buf.length + ' bytes');
-    return buf;
-  } catch (err) {
-    throw new Error(err.message + ' | trace=' + trace.join(',') + ' | hex=' + buf.subarray(0, Math.min(buf.length, 96)).toString('hex'));
-  }
-} 
+  return buf;
+}
 
 module.exports = { shuffleOpcodes, invertPermutation, remapBytecodeOpcodes };
