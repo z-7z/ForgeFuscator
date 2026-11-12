@@ -60,9 +60,9 @@ function invertPermutation(perm) {
 // lands at the end of every proto (tailStart + tailLen) and at the end of the
 // buffer, so a format drift fails the build instead of corrupting chunks.
 function remapBytecodeOpcodes(bytes, perm) {
+  const trace = [];
   try {
   const buf = Buffer.from(bytes);
-  const trace = [];
   const mark = (name) => { trace.push(name + '@' + pos); };
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
