@@ -60,7 +60,10 @@ function invertPermutation(perm) {
 // lands at the end of every proto (tailStart + tailLen) and at the end of the
 // buffer, so a format drift fails the build instead of corrupting chunks.
 function remapBytecodeOpcodes(bytes, perm) {
+  try {
   const buf = Buffer.from(bytes);
+  const trace = [];
+  const mark = (name) => { trace.push(name + '@' + pos); };
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
   let pos = 1;
@@ -69,18 +72,25 @@ function remapBytecodeOpcodes(bytes, perm) {
   const varint64 = () => { for (let n = 0; n < 10; n++) { const b = u8(); if (b < 0x80) return; } throw new Error('opcode remap: 64-bit varint too long at byte ' + pos); };
   const u32 = () => { if (pos + 4 > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); const v = buf.readUInt32LE(pos); pos += 4; return v; };
   const f32 = () => { if (pos + 4 > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); pos += 4; };
+  mark('typesVersion');
   const typesVersion = u8();
+  mark('stringCount');
   const stringCount = varint();
-  for (let i = 0; i < stringCount; i++) { const len = varint(); pos += len; } // length varint + string bytes, like the deserializer's readstring
+  const stringLens = [];
+  for (let i = 0; i < stringCount; i++) { const len = varint(); stringLens.push(len); pos += len; } // length varint + string bytes, like the deserializer's readstring
+  mark('types:' + stringLens.join('.'));
   if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } }
+  mark('protoCount');
   const protoCount = varint();
   for (let p = 0; p < protoCount; p++) {
+    mark('proto' + p);
     const tailLen = varint(); // proto total length (version >= 12)
     const tailStart = pos;
     u8(); u8(); u8(); u8(); // maxstacksize, numparams, nups, isvararg
     const bytecodeid = u8(); // version >= 4
     pos += varint(); // proto-private blob the deserializer skips
     const sizecode = varint(); // total u32 words: instructions + aux slots
+    mark('hdr' + tailLen + '/sc' + sizecode);
     let auxNext = false;
     for (let i = 0; i < sizecode; i++) {
       if (auxNext) { auxNext = false; pos += 4; continue; } // aux word follows its instruction, never remapped
@@ -93,6 +103,7 @@ function remapBytecodeOpcodes(bytes, perm) {
       if (mode.usesAux) auxNext = true;
     }
     // constants, exactly like the deserializer's constant loop
+    mark('codeEnd');
     const sizek = varint();
     for (let c = 0; c < sizek; c++) {
       const tag = u8();
@@ -133,7 +144,10 @@ function remapBytecodeOpcodes(bytes, perm) {
   }
   varint(); // main proto index
   if (pos !== buf.length) throw new Error('opcode remap: walk finished at ' + pos + ' but buffer has ' + buf.length + ' bytes');
-  return buf;
-}
+    return buf;
+  } catch (err) {
+    throw new Error(err.message + ' | trace=' + trace.join(',') + ' | hex=' + buf.subarray(0, Math.min(buf.length, 96)).toString('hex'));
+  }
+} 
 
 module.exports = { shuffleOpcodes, invertPermutation, remapBytecodeOpcodes };
