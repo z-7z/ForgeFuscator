@@ -58,7 +58,7 @@ test('v3.13.40: exponent ^ runs with Lua precedence and associativity', () => {
 
 test('v3.13.40: hexadecimal literals run in the VM', () => {
   const cases = [
-    ['local a=0x1F print(a+1)', '33'],
+    ['local a=0x1F print(a+1)', '32'],
     ['print(0xFF)', '255'],
     ['print(0x10*0x10)', '256'],
   ];
@@ -90,7 +90,7 @@ test('v3.13.40: decimal string escapes run in the VM', () => {
 });
 
 test('v3.13.40: new coverage stays deterministic under seed', () => {
-  const emit = () => emitSeeded('local a=2^0x2 print(a "\\65")', 'cov2-det', false);
+  const emit = () => emitSeeded('local a=2^0x2 print(a.."\\65")', 'cov2-det', false);
   assert.equal(emit(), emit());
 });
 
