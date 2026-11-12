@@ -76,7 +76,30 @@ function getAeadTemplate() {
     const xTable = /local x=\{(\d+,\d+,\d+,\d+)\}/.exec(raw);
     if (!xTable || !raw.includes('LUAU-VM:3')) throw new Error('aead constant table not found.');
     aeadConstants = xTable[1].split(',').map(Number);
-    aeadTemplate = raw.replace('"LUAU-VM:3"', '__AEAD_AAD__').replace('error("Invalid envelope",0)', 'error(__AEAD_ENVELOPE__,0)').replace('error("Authentication failed",0)', 'error(__AEAD_AUTH__,0)').replace(xTable[0], 'local x=__AEAD_X__');
+    aeadTemplate = raw.replace('"LUAU-VM:3"', '__AEAD_AAD__').replace('error("Invalid envelope",0)', 'error(__AEAD_ENVELOPE__,0)').replace('error("Authentication failed",0)', 'error(__AEAD_AUTH__,0)').replace(xTable[0], 'local x=__AEAD_X__')
+    // v3.13.40: the remaining arithmetic fingerprints of the AEAD engine —
+    // the ChaCha20 quarter-round rotations (16/12/8/7) and the Poly1305
+    // 13-bit limb constants (13, 8192, 5, 8191, 8187, clamps 15/252) —
+    // never ship as literals. Each is swapped for a slot in a per-build
+    // masked table (same technique as __AEAD_X__); the runtime loop
+    // unmasks it before any cipher math runs. The math is untouched.
+    .replace('local bxor,band,rol=bit32.bxor,bit32.band,bit32.lrotate', 'local bxor,band,rol=bit32.bxor,bit32.band,bit32.lrotate local ac=__AEAD_AC__')
+    .replace('rol(bxor(w[d],w[a]),16)', 'rol(bxor(w[d],w[a]),ac[1])')
+    .replace('rol(bxor(w[b],w[c]),12)', 'rol(bxor(w[b],w[c]),ac[2])')
+    .replace('rol(bxor(w[d],w[a]),8)', 'rol(bxor(w[d],w[a]),ac[3])')
+    .replace('rol(bxor(w[b],w[c]),7)', 'rol(bxor(w[b],w[c]),ac[4])')
+    .replace('band(rb[i],15)', 'band(rb[i],ac[5])')
+    .replace('band(rb[i],252)', 'band(rb[i],ac[6])')
+    .split('bit/13').join('bit/ac[7]')
+    .split('bit%13').join('bit%ac[7]')
+    .split('8192').join('ac[8]')
+    .replace('carry*5', 'carry*ac[9]')
+    .replace('v*=5', 'v*=ac[9]')
+    .replace('h[i]~=8191', 'h[i]~=ac[10]')
+    .replace('h[i]-=8191', 'h[i]-=ac[10]')
+    .replace('h[1]>=8187', 'h[1]>=ac[11]')
+    .replace('h[1]-=8187', 'h[1]-=ac[11]')
+    .replace('2^(13-shift)', '2^(ac[7]-shift)');
   }
   return aeadTemplate;
 }
@@ -88,6 +111,13 @@ function obfuscateAeadSource() {
   let state = seedX;
   const masked = aeadConstants.map((v) => { state = (state * mulA + addC) % 4294967296; return (v ^ state) >>> 0; });
   const tableAndLoop = '{' + masked.join(',') + '} local aqz1=' + seedX + ' for aqz2=1,' + aeadConstants.length + ' do aqz1=(aqz1*' + mulA + '+' + addC + ')%4294967296 x[aqz2]=bit32.bxor(x[aqz2],aqz1) end';
+  const acValues = [16, 12, 8, 7, 15, 252, 13, 8192, 5, 8191, 8187];
+  const acSeed = buildRng.randomBytes(4).readUInt32LE(0);
+  const acMulA = 1 + 2 * buildRng.randomInt(0, 524287);
+  const acAddC = buildRng.randomBytes(4).readUInt32LE(0);
+  let acState = acSeed;
+  const acMasked = acValues.map((v) => { acState = (acState * acMulA + acAddC) % 4294967296; return (v ^ acState) >>> 0; });
+  const acTableAndLoop = '{' + acMasked.join(',') + '} local aqz3=' + acSeed + ' for aqz4=1,' + acValues.length + ' do aqz3=(aqz3*' + acMulA + '+' + acAddC + ')%4294967296 ac[aqz4]=bit32.bxor(ac[aqz4],aqz3) end';
   const aadBytes = buildRng.randomBytes(8);
   // v3.13.39 (stealth): the AEAD engine's two plaintext error messages
   // ("Invalid envelope", "Authentication failed") no longer ship as
@@ -109,7 +139,8 @@ function obfuscateAeadSource() {
     .replace('__AEAD_X__', () => tableAndLoop)
     .replace('__AEAD_AAD__', () => 'string.char(' + Array.from(aadBytes).join(',') + ')')
     .replace('__AEAD_ENVELOPE__', () => maskAeadText('Invalid envelope'))
-    .replace('__AEAD_AUTH__', () => maskAeadText('Authentication failed'));
+    .replace('__AEAD_AUTH__', () => maskAeadText('Authentication failed'))
+    .replace('__AEAD_AC__', () => acTableAndLoop);
 }
 // v3.13.26: the SHA-256 K/H tables never ship as visible constants. The
 // cached template replaces both table literals with markers; each build
@@ -125,7 +156,25 @@ function getKdfTemplate() {
     if (!kTable || !hTable) throw new Error('kdf constant tables not found.');
     kdfConstants = { k: kTable[1].split(',').map(Number), h: hTable[1].split(',').map(Number) };
     if (kdfConstants.k.length !== 64 || kdfConstants.h.length !== 8) throw new Error('kdf constant tables have unexpected sizes.');
-    kdfTemplate = raw.replace(kTable[0], 'local k=__KDF_K__').replace(hTable[0], 'local h=__KDF_H__');
+    // v3.13.40: the SHA-256 round rotations and the HMAC ipad/opad pad
+    // bytes no longer ship as literals either. Each is swapped for a slot
+    // in a per-build masked table (same technique as the K/H tables); the
+    // runtime loop unmasks it before digest runs. The math is untouched.
+    kdfTemplate = raw.replace(kTable[0], 'local k=__KDF_K__ local kr=__KDF_ROT__').replace(hTable[0], 'local h=__KDF_H__')
+    .replace('rol(x,25)', 'rol(x,kr[1])')
+    .replace('rol(x,14)', 'rol(x,kr[2])')
+    .replace('rshift(x,3)', 'rshift(x,kr[3])')
+    .replace('rol(y,15)', 'rol(y,kr[4])')
+    .replace('rol(y,13)', 'rol(y,kr[5])')
+    .replace('rshift(y,10)', 'rshift(y,kr[6])')
+    .replace('rol(e,26)', 'rol(e,kr[7])')
+    .replace('rol(e,21)', 'rol(e,kr[8])')
+    .replace('rol(e,7)', 'rol(e,kr[9])')
+    .replace('rol(a,30)', 'rol(a,kr[10])')
+    .replace('rol(a,19)', 'rol(a,kr[11])')
+    .replace('rol(a,10)', 'rol(a,kr[12])')
+    .replace('bxor(v,54)', 'bxor(v,kr[13])')
+    .replace('bxor(v,92)', 'bxor(v,kr[14])');
   }
   return kdfTemplate;
 }
@@ -140,9 +189,11 @@ function obfuscateKdfSource() {
     const masked = values.map((v) => { state = (state * mulA + addC) % 4294967296; return (v ^ state) >>> 0; });
     return '{' + masked.join(',') + '} local ' + chainVar + '=' + seed + ' for ' + loopVar + '=1,' + values.length + ' do ' + chainVar + '=(' + chainVar + '*' + mulA + '+' + addC + ')%4294967296 ' + tableName + '[' + loopVar + ']=bit32.bxor(' + tableName + '[' + loopVar + '],' + chainVar + ') end';
   };
+  const seedR = buildRng.randomBytes(4).readUInt32LE(0);
   return getKdfTemplate()
     .replace('__KDF_K__', () => maskTable(kdfConstants.k, seedK, 'kqz1', 'kqz2', 'k'))
-    .replace('__KDF_H__', () => maskTable(kdfConstants.h, seedH, 'kqz3', 'kqz4', 'h'));
+    .replace('__KDF_H__', () => maskTable(kdfConstants.h, seedH, 'kqz3', 'kqz4', 'h'))
+    .replace('__KDF_ROT__', () => maskTable([25, 14, 3, 15, 13, 10, 26, 21, 7, 30, 19, 10, 54, 92], seedR, 'kqz5', 'kqz6', 'kr'));
 }
 function obscureFields(source) {
   const reserved = new Set(LUAU_KEYWORDS);
@@ -892,4 +943,4 @@ ${config.coroutineIsolate ? "local runner=coroutine.wrap(entry)\nreturn runner(.
   } finally { buildRng.clearBuildSeed(); }
   }
 }
-module.exports = { obfuscate, controlFlowEligible, RIGHTS_WATERMARK };
+module.exports = { obfuscate, controlFlowEligible, RIGHTS_WATERMARK, obfuscateKdfSource, obfuscateAeadSource };

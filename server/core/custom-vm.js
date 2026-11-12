@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN', 'FOR_IN', 'CALL_TUPLE'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN', 'FOR_IN', 'CALL_TUPLE', 'POW'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 // v3.13.36: compound assignment sugar (+=, -=, *=, /=, %=, ..=). Pure
 // parser desugaring — a += b compiles to the same opcode stream as
@@ -25,6 +25,14 @@ function tokenize(source) {
     if (ch === ';') { tokens.push({ t: ';', v: ';' }); i++; continue; }
     if (ch === '(' || ch === ')') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === ',' || ch === ':') { tokens.push({ t: ch, v: ch }); i++; continue; }
+    // v3.13.40: hexadecimal integer literals join the supported subset;
+    // PUSH_NUMBER materializes through tonumber(), which parses hex
+    // exactly like Luau does.
+    if (ch === '0' && (source[i + 1] === 'x' || source[i + 1] === 'X')) {
+      const m = /^0[xX][0-9a-fA-F]+/.exec(source.slice(i));
+      if (!m || m[0].length <= 2) return null;
+      tokens.push({ t: 'num', v: m[0] }); i += m[0].length; continue;
+    }
     if (ch >= '0' && ch <= '9') {
       const m = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(source.slice(i));
       if (!m) return null;
@@ -40,6 +48,14 @@ function tokenize(source) {
         if (c === '\\') {
           const n = source[j + 1];
           if (n === undefined) return null;
+          const dEsc = /^[0-9]{1,3}/.exec(source.slice(j + 1));
+          if (dEsc) {
+            const code = parseInt(dEsc[0], 10);
+            if (code > 255) return null;
+            out += String.fromCharCode(code);
+            j += 1 + dEsc[0].length;
+            continue;
+          }
           out += n === 'n' ? '\n' : n === 't' ? '\t' : n;
           j += 2;
           continue;
@@ -67,6 +83,7 @@ function tokenize(source) {
     if (ch === '{' || ch === '}') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === '[' || ch === ']') { tokens.push({ t: ch, v: ch }); i++; continue; }
     if (ch === '#') { tokens.push({ t: '#', v: '#' }); i++; continue; }
+    if (ch === '^') { tokens.push({ t: '^', v: '^' }); i++; continue; }
     if (ch === '=' ) {
       if (source[i + 1] === '=') { tokens.push({ t: '==', v: '==' }); i += 2; continue; }
       tokens.push({ t: '=', v: '=' }); i++; continue;
@@ -351,7 +368,17 @@ function compileVmProgram(source) {
       cur.ops.push({ op: 'NOT' });
       return;
     }
+    // v3.13.40: exponent ^ — right-associative, binding tighter than
+    // unary exactly like Lua: -2^2 == -(2^2) and 2^-3 both parse right.
+    parsePower();
+  }
+  function parsePower() {
     parsePrimary();
+    if (!S.failed && peek() && peek().t === '^') {
+      S.p++;
+      parseUnary();
+      cur.ops.push({ op: 'POW' });
+    }
   }
   function parseMul() {
     parseUnary();
@@ -1488,7 +1515,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
                   CALL_TUPLE: V(fa) + '=' + nr + '() ' + V(nfc) + '=' + V(fst) + '[' + V(fs) + '-' + V(fa) + '] ' + V(ftp) + '=table.pack(' + V(nfc) + '(table.unpack(' + V(fst) + ',' + V(fs) + '-' + V(fa) + '+1,' + V(fs) + '))) ' + V(fs) + '=' + V(fs) + '-' + V(fa) + '+3 ' + V(fst) + '[' + V(fs) + '-2]=' + V(ftp) + '[1] ' + V(fst) + '[' + V(fs) + '-1]=' + V(ftp) + '[2] ' + V(fst) + '[' + V(fs) + ']=' + V(ftp) + '[3]',
                               FOR_IN: V(fa) + '=' + nr + '() ' + V(ft) + '=' + nr + '() ' + V(fy) + '=' + nr + '() ' + V(nfc) + '=' + nr + '() ' + V(nfr) + '=' + nr + '() ' + V(nfo) + '=' + nr + '() ' + V(fz) + '=' + nr + '() ' + V(fo) + '=' + nr + '() ' + V(ftp) + '=' + V(fv) + '[' + regDec(V(fa)) + '] ' + V(fk) + '=table.pack(' + V(ftp) + '(' + V(fv) + '[' + regDec(V(ft)) + '],' + V(fv) + '[' + regDec(V(fy)) + '])) if ' + V(fk) + '[1]==nil then ' + V(fp) + '=' + V(fz) + '+' + V(fo) + '*256+1 ' + V(fm) + '=' + maskInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 end ' + V(nm2) + '=' + morphInit + ' for ' + fsc + '=1,' + V(fp) + '-1 do ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 end else ' + V(fv) + '[' + regDec(V(fy)) + ']=' + V(fk) + '[1] ' + V(fv) + '[' + regDec(V(nfc)) + ']=' + V(fk) + '[1] if ' + V(nfr) + '>0 then ' + V(fv) + '[' + regDec(V(nfr)) + ']=' + V(fk) + '[2] end if ' + V(nfo) + '>0 then ' + V(fv) + '[' + regDec(V(nfo)) + ']=' + V(fk) + '[3] end end',
     };
-    const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
+    const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', POW: '^', CONCAT: '..' };
     for (const op of Object.keys(symbols)) {
       bodies[op] = V(fy) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fst) + '[' + V(fs) + ']' + symbols[op] + V(fy);
     }
@@ -1548,7 +1575,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     CALL_TUPLE: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nst + '[' + nsp + '-' + na + '] local ' + nz + ',' + nrs + ',' + nob + '=' + nfu + '(table.unpack(' + nst + ',' + nsp + '-' + na + '+1,' + nsp + ')) ' + nsp + '=' + nsp + '-' + na + '+3 ' + nst + '[' + nsp + '-2]=' + nz + ' ' + nst + '[' + nsp + '-1]=' + nrs + ' ' + nst + '[' + nsp + ']=' + nob,
     FOR_IN: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nrb + '() local ' + nrs + '=' + nrb + '() local ' + nob + '=' + nrb + '() local ' + nlen + '=' + nrb + '() local ' + ns + '=' + nrb + '() local ' + nx + '=' + nrb + '() local ' + ny + '=' + nrb + '() local ' + nz + ',' + na + ',' + nfu + '=' + nvr + '[' + regDec(na) + '](' + nvr + '[' + regDec(nfu) + '],' + nvr + '[' + regDec(nrs) + ']) if ' + nz + '==nil then ' + npc + '=' + nx + '+' + ny + '*256+1 ' + nm + '=' + maskInit + ' for ' + nrs + '=1,' + npc + '-1 do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 end ' + nm3 + '=' + morphInit + ' for ' + nrs + '=1,' + npc + '-1 do ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 end else ' + nvr + '[' + regDec(nrs) + ']=' + nz + ' ' + nvr + '[' + regDec(nob) + ']=' + nz + ' if ' + nlen + '>0 then ' + nvr + '[' + regDec(nlen) + ']=' + na + ' end if ' + ns + '>0 then ' + nvr + '[' + regDec(ns) + ']=' + nfu + ' end end',
   };
-  const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', CONCAT: '..' };
+  const symbols = { ADD: '+', SUB: '-', MUL: '*', DIV: '/', MOD: '%', POW: '^', CONCAT: '..' };
   for (const op of Object.keys(symbols)) {
     bodies[op] = 'local ' + ny + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + nst + '[' + nsp + ']' + symbols[op] + ny;
   }
