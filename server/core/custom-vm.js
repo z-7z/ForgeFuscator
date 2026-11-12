@@ -3,7 +3,7 @@ const rng = require('./rng');
 // Randomized bytecode VM (v3.8). A supported source subset (variable
 // assignments, arithmetic with precedence, string concat, print) is
 // recompiled into instructions for a per-build VM: shuffled opcodes,
-// XOR-masked instruction encoding, a randomly padded register file,
+// ARX-masked instruction encoding (rotate/add/xor, v3.13.38), a randomly padded register file,
 // randomized dispatch order and decoy opcodes. Everything below uses
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
@@ -1069,7 +1069,9 @@ function buildProfile(rand) {
   }
   const opcode = {};
   OPS.forEach((op, k) => { opcode[op] = pool[k]; });
-  const decoyCount = 2 + gen.randomInt(0, 5);
+  // v3.13.38: decoy opcode arms raised from 2-6 to 6-14 per build, so the
+  // dispatch trees carry far more decoy arms than real opcodes.
+  const decoyCount = 6 + gen.randomInt(0, 9);
   const decoys = pool.slice(OPS.length, OPS.length + decoyCount);
   // v3.13.16: the rolling-mask seed comes from a per-build ARX-style circuit
   // (add/xor/rotate chain) instead of being embedded as a visible literal.
@@ -1115,7 +1117,9 @@ function buildProfile(rand) {
   const morphC = gen.randomBytes(4).readUInt32LE(0);
   const padV = 2 + gen.randomInt(0, 9);
   const maskV = 1 + gen.randomInt(0, 254);
-  return { opcode, decoys, mask: maskV, maskSeed: value, maskCircuit: { start, steps }, morphSeed: mValue, morphCircuit: { start: mStart, steps: mSteps }, morphA, morphC, pad: padV };
+  // v3.13.38 (ARX): per-build 1..7 byte rotation for the stream decode.
+  const rotA = 1 + gen.randomInt(0, 6);
+  return { opcode, decoys, mask: maskV, maskSeed: value, maskCircuit: { start, steps }, morphSeed: mValue, morphCircuit: { start: mStart, steps: mSteps }, morphA, morphC, rotA, pad: padV };
 }
 
 function instrSize(instr) {
@@ -1149,7 +1153,13 @@ function serializeProgram(program, profile, opRot = 0, regRot = 0) {
   const bytes = [];
   let maskState = profile.maskSeed >>> 0;
   let morphState = (profile.morphSeed || 0) >>> 0;
-  const enc = (values) => { for (const value of values) { maskState = (Math.imul(maskState, 1664525) + 1013904223) >>> 0; morphState = (Math.imul(morphState, profile.morphA || 1664527) + (profile.morphC || 0)) >>> 0; bytes.push((value ^ (maskState & 255) ^ (morphState & 255)) & 255); } };
+  // v3.13.38 (ARX stream): the byte combiner is no longer xor-only. Encode
+  // is the exact inverse of the emitted decode: xor the morph byte, add the
+  // mask byte, then rotate right by the per-build rotA. A decoder must
+  // emulate add/rotate/xor in lockstep with both rolling chains - plain
+  // GF(2) linearity no longer recovers anything.
+  const rotA = profile.rotA || 5;
+  const enc = (values) => { for (const value of values) { maskState = (Math.imul(maskState, 1664525) + 1013904223) >>> 0; morphState = (Math.imul(morphState, profile.morphA || 1664527) + (profile.morphC || 0)) >>> 0; const t = ((value ^ (morphState & 255)) + (maskState & 255)) & 255; bytes.push(((t >>> rotA) | (t << (8 - rotA))) & 255); } };
   for (let k = 0; k < program.ops.length; k++) {
     const instr = program.ops[k];
     enc([rotOp(profile.opcode[instr.op])]);
@@ -1247,6 +1257,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // the generated Luau); fallbacks keep hand-built profiles consistent with
   // serializeProgram.
   const MA = String(profile.morphA || 1664527), MC = String(profile.morphC || 0);
+  // v3.13.38 (ARX): per-build rotate amount, in lockstep with
+  // serializeProgram's encode-side rotation. The decode chain per byte is
+  // rotate-left -> subtract the mask byte -> xor the morph byte.
+  const RA = String(profile.rotA || 5), RAc = String(8 - (profile.rotA || 5));
   const names = freshNames((traceResistant ? 40 : 27) + defs.length);
   const nb = names[0], nm = names[1], npc = names[2], nst = names[3], nsp = names[4];
   const nvr = names[5], nrb = names[6], nop = names[7], nlen = names[8], ns = names[9];
@@ -1266,7 +1280,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   const realPieces = [];
   for (let i = 0; i + 1 < bounds.length; i++) realPieces.push(bytecode.subarray(bounds[i], bounds[i + 1]));
   const decoyPieces = [];
-  for (let i = 0, n = 1 + rng.randomInt(0, 3); i < n; i++) decoyPieces.push(rng.randomBytes(16 + rng.randomInt(0, 112)));
+  // v3.13.38: decoy scatter pieces raised from 1-4 to 2-7 per build.
+  for (let i = 0, n = 2 + rng.randomInt(0, 5); i < n; i++) decoyPieces.push(rng.randomBytes(16 + rng.randomInt(0, 112)));
   // v3.13.31 (data camouflage): numeric decoy arrays are mixed into the
   // scatter table next to the string pieces — plausible coordinate/weight
   // tables the interpreter never reads, so the table loses the
@@ -1311,7 +1326,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   for (const piece of realPieces) { pieceCum.push(pieceAcc); pieceAcc += piece.length; }
   const maskedLit = (piece, k) => {
     const m = pieceMasks[k];
-    return '"' + Array.from(piece, (b, j) => '\\' + String(b ^ ((m.seed + j * m.mul) & 255)).padStart(3, '0')).join('') + '"';
+    return '"' + Array.from(piece, (b, j) => '\\' + String((b + ((m.seed + j * m.mul) & 255)) & 255).padStart(3, '0')).join('') + '"';
   };
   const scatterTable = 'local ' + npz + '={' + entries.map((e, i) => '[' + (i + 1) + ']=' + (e.real ? maskedLit(e.p, e.idx) : (e.numeric ? '{' + e.numeric.join(',') + '}' : escLit(e.p)))).join(',') + '} ';
   // v3.13.31 (post-run wipe): every scatter slot is blanked when the
@@ -1323,7 +1338,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   const pieceExpr = (p) => {
     const parts = realPieces.map((piece, k) => {
       const pos = '(' + p + '-' + pieceCum[k] + ')';
-      const branch = 'bit32.bxor(string.byte(' + npz + '[' + realSlots[k] + '],' + pos + '),bit32.band(' + pieceMasks[k].seed + '+(' + pos + '-1)*' + pieceMasks[k].mul + ',255))+256';
+      const branch = '((string.byte(' + npz + '[' + realSlots[k] + '],' + pos + ')-bit32.band(' + pieceMasks[k].seed + '+(' + pos + '-1)*' + pieceMasks[k].mul + ',255))%256)+256';
       return k === realPieces.length - 1 ? branch : p + '<=' + (pieceCum[k] + piece.length) + ' and ' + branch;
     });
     return '((' + parts.join(' or ') + ')-256)';
@@ -1422,7 +1437,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const ftp = names[38 + defs.length];
     const V = (f) => nv + '.' + f;
     const regDec = (x) => '(((' + x + '-1-' + regRot + ')%250)+1)';
-    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(bit32.bxor(' + pieceExpr(V(fp) + '+' + V(fk) + '-1') + ',bit32.band(' + V(fm) + ',255)),bit32.band(' + V(nm2) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
+    const pushBody = (store) => V(fn) + '=' + nr + '() ' + V(ft) + '="" ' + V(fk) + '=0 while ' + V(fk) + '<' + V(fn) + ' do ' + V(fk) + '=' + V(fk) + '+1 ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(ft) + '=' + V(ft) + '..string.char(bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(V(fp) + '+' + V(fk) + '-1') + ',' + RA + '),bit32.rshift(' + pieceExpr(V(fp) + '+' + V(fk) + '-1') + ',' + RAc + ')),255)-bit32.band(' + V(fm) + ',255))%256),bit32.band(' + V(nm2) + ',255))) end ' + V(fp) + '=' + V(fp) + '+' + V(fn) + ' ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + store;
     const bodies = {
       PUSH_NUMBER: pushBody('tonumber(' + V(ft) + ')'),
       PUSH_STRING: pushBody(V(ft)),
@@ -1465,7 +1480,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const trCanary = () => {
       const cKey = rng.randomBytes(4).readUInt32LE(0);
       const cSlot = 1 + rng.randomInt(0, 200);
-      return V(fx) + '=bit32.bxor(' + cKey + ',bit32.band(' + V(fm) + ',255)) ' + V(fv) + '[' + cSlot + ']=string.char(bit32.band(' + V(fx) + ',127))';
+      return V(fx) + '=bit32.band(' + cKey + '+bit32.band(' + V(fm) + ',255),255) ' + V(fv) + '[' + cSlot + ']=string.char(bit32.band(' + V(fx) + ',127))';
     };
     // v3.13.30 (dual-path dispatch): two independently transformed trees
     // ship in every build and the current rolling-mask state picks the path
@@ -1478,12 +1493,12 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     const stateExtra = ',' + frv + '=nil,' + nm2 + '=' + morphInit;
     const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
     const fnTable = defs.length ? nv + '.' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '} ' : '';
-    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(fx) + '=bit32.bxor(bit32.bxor(' + pieceExpr(V(fp)) + ',bit32.band(' + V(fm) + ',255)),bit32.band(' + V(nm2) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
+    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(fx) + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(V(fp)) + ',' + RA + '),bit32.rshift(' + pieceExpr(V(fp)) + ',' + RAc + ')),255)-bit32.band(' + V(fm) + ',255))%256),bit32.band(' + V(nm2) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
   }
   const regDec = (x) => '(((' + x + '-1-' + regRot + ')%250)+1)';
   const bodies = {
-    PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(bit32.bxor(' + pieceExpr(npc + '+' + nk + '-1') + ',bit32.band(' + nm + ',255)),bit32.band(' + nm3 + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
-    PUSH_STRING: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(bit32.bxor(' + pieceExpr(npc + '+' + nk + '-1') + ',bit32.band(' + nm + ',255)),bit32.band(' + nm3 + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ns,
+    PUSH_NUMBER: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc + '+' + nk + '-1') + ',' + RA + '),bit32.rshift(' + pieceExpr(npc + '+' + nk + '-1') + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=tonumber(' + ns + ')',
+    PUSH_STRING: 'local ' + nlen + '=' + nrb + '() local ' + ns + '="" for ' + nk + '=1,' + nlen + ' do ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 ' + ns + '=' + ns + '..string.char(bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc + '+' + nk + '-1') + ',' + RA + '),bit32.rshift(' + pieceExpr(npc + '+' + nk + '-1') + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255))) end ' + npc + '=' + npc + '+' + nlen + ' ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ns,
     LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + regDec(nx) + ']',
     STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + regDec(nx) + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
@@ -1523,7 +1538,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   const nrCanary = () => {
     const cKey = rng.randomBytes(4).readUInt32LE(0);
     const cSlot = 1 + rng.randomInt(0, 200);
-    return 'local ' + nx + '=bit32.bxor(' + cKey + ',bit32.band(' + nm + ',255)) ' + nvr + '[' + cSlot + ']=string.char(bit32.band(' + nx + ',127))';
+    return 'local ' + nx + '=bit32.band(' + cKey + '+bit32.band(' + nm + ',255),255) ' + nvr + '[' + cSlot + ']=string.char(bit32.band(' + nx + ',127))';
   };
   // v3.13.30 (dual-path dispatch): see the trace-resistant chain above.
   const chain = 'if bit32.band(' + nm + ',3)<2 then ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' else ' + emitDispatchTree(nop, bodies, dispatch, profile, nrCanary) + ' end end return ' + nrv;
@@ -1531,7 +1546,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
   // register file slot instead of a not-yet-declared upvalue.
-  return scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nm + '=' + maskInit + ' local ' + nm3 + '=' + morphInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 local ' + nx + '=bit32.bxor(bit32.bxor(' + pieceExpr(npc) + ',bit32.band(' + nm + ',255)),bit32.band(' + nm3 + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
+  return scatterTable + circuitCode + 'local ' + ne + '={' + (globalNames || []).map((g, i) => '[' + (i + 1) + ']=' + g).join(',') + '} local ' + nm + '=' + maskInit + ' local ' + nm3 + '=' + morphInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 local ' + nx + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc) + ',' + RA + '),bit32.rshift(' + pieceExpr(npc) + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
