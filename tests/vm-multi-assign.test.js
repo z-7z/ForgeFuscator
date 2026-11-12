@@ -17,7 +17,8 @@ function run(source) {
 }
 const cases = [
   ['local a,b=2,3 print(a+b)', '5'],
-  ['local a,b,c=1,2 print(a+b+c)', '3'],
+  ['local a,b,c=1,2 print(a+b)', '3'],
+  ['local a,b,c=1,2 print(c)', 'nil'],
   ['local a=1 local b=2 a,b=b,a print(a,b)', '2\t1'],
   ['local x print(x)', 'nil'],
   ['local a,b,c=7 print(a,b,c)', '7\tnil\tnil'],
