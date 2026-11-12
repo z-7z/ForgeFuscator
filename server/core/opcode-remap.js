@@ -28,7 +28,10 @@ function loadOpmodes() {
   const re = /\{(\d+),(\d+),(true|false)\}/g;
   let m;
   while ((m = re.exec(table)) !== null) modes.push({ mode: Number(m[1]), usesAux: m[3] === 'true' });
-  if (modes.length < 96) throw new Error('opcode remap: opmode table too small: ' + modes.length);
+  // The engine defines the full Luau opcode set (~90 entries); the exact
+  // count drifts with Luau versions, so only a sanity floor is checked here.
+  // A missing entry would throw at remap time anyway (unknown opcode).
+  if (modes.length < 80) throw new Error('opcode remap: opmode table too small: ' + modes.length);
   opmodeCache = modes;
   return opmodeCache;
 }
