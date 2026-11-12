@@ -89,7 +89,8 @@ function remapBytecodeOpcodes(bytes, perm) {
     const tailStart = pos;
     u8(); u8(); u8(); u8(); // maxstacksize, numparams, nups, isvararg
     const bytecodeid = u8(); // version >= 4
-    pos += varint(); // proto-private blob the deserializer skips
+    const blobLen = varint(); // proto-private blob the deserializer skips (temp var: pos += varint() would reuse the stale pos)
+    pos += blobLen;
     const sizecode = varint(); // total u32 words: instructions + aux slots
     mark('hdr' + tailLen + '/sc' + sizecode);
     let auxNext = false;
