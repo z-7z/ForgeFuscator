@@ -54,45 +54,85 @@ function invertPermutation(perm) {
 }
 
 // Rewrites every instruction word's low byte (the opcode) through perm.
-// The walk mirrors the engine's deserializer exactly (bytecode version
-// 14): protos are flat; a proto opens with its tail length, four header
-// bytes, a bytecodeid byte and a skipped blob; instructions are u32
-// words and a usesAux opcode is followed by its u32 aux slot (which must
-// NOT be remapped); every proto ends at tailStart + tailLen, so the walk
-// stays in lockstep without parsing the trailing sections.
+// The walk mirrors the engine's deserializer (runtime/vm.lua luau_deserialize,
+// bytecode version 14) SECTION BY SECTION — constants, proto refs, debug and
+// line info included — and asserts it lands exactly where the deserializer
+// lands at the end of every proto (tailStart + tailLen) and at the end of the
+// buffer, so a format drift fails the build instead of corrupting chunks.
 function remapBytecodeOpcodes(bytes, perm) {
   const buf = Buffer.from(bytes);
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
   let pos = 1;
-  const u8 = () => { if (pos >= buf.length) throw new Error('opcode remap: bytecode walk overran the buffer at byte ' + pos); return buf[pos++]; };
+  const u8 = () => { if (pos >= buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); return buf[pos++]; };
   const varint = () => { let v = 0; for (let s = 0; s < 5; s++) { const b = u8(); v += (b & 0x7f) * Math.pow(2, 7 * s); if ((b & 0x80) === 0) break; } return v; };
+  const varint64 = () => { for (let n = 0; n < 10; n++) { const b = u8(); if (b < 0x80) return; } throw new Error('opcode remap: 64-bit varint too long at byte ' + pos); };
+  const u32 = () => { if (pos + 4 > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); const v = buf.readUInt32LE(pos); pos += 4; return v; };
+  const f32 = () => { if (pos + 4 > buf.length) throw new Error('opcode remap: walk overran the buffer at byte ' + pos); pos += 4; };
   const typesVersion = u8();
   const stringCount = varint();
-  for (let i = 0; i < stringCount; i++) { const len = varint(); pos += len; } // length varint + string bytes, exactly like the deserializer's readstring
-  if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } } // u8() throws past the buffer end, so a desynced walk fails fast instead of spinning forever
+  for (let i = 0; i < stringCount; i++) { const len = varint(); pos += len; } // length varint + string bytes, like the deserializer's readstring
+  if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } }
   const protoCount = varint();
   for (let p = 0; p < protoCount; p++) {
-    const tailLen = varint();
+    const tailLen = varint(); // proto total length (version >= 12)
     const tailStart = pos;
     u8(); u8(); u8(); u8(); // maxstacksize, numparams, nups, isvararg
-    u8(); // bytecodeid (version >= 4)
+    const bytecodeid = u8(); // version >= 4
     pos += varint(); // proto-private blob the deserializer skips
-    const sizecode = varint();
+    const sizecode = varint(); // total u32 words: instructions + aux slots
     let auxNext = false;
     for (let i = 0; i < sizecode; i++) {
-      if (auxNext) { auxNext = false; pos += 4; continue; }
-      const word = buf.readUInt32LE(pos);
+      if (auxNext) { auxNext = false; pos += 4; continue; } // aux word follows its instruction, never remapped
+      const wordPos = pos;
+      const word = u32();
       const op = word & 0xff;
       const mode = modes[op];
-      if (!mode) throw new Error('opcode remap: unknown opcode ' + op + ' at byte ' + pos);
-      buf.writeUInt32LE(((word & 0xffffff00) | (perm[op] & 0xff)) >>> 0, pos);
+      if (!mode) throw new Error('opcode remap: unknown opcode ' + op + ' at byte ' + wordPos);
+      buf.writeUInt32LE(((word & 0xffffff00) | (perm[op] & 0xff)) >>> 0, wordPos);
       if (mode.usesAux) auxNext = true;
-      pos += 4;
     }
-    pos = tailStart + tailLen;
+    // constants, exactly like the deserializer's constant loop
+    const sizek = varint();
+    for (let c = 0; c < sizek; c++) {
+      const tag = u8();
+      if (tag === 0) { /* nil */ }
+      else if (tag === 1) u8();
+      else if (tag === 2) f32();
+      else if (tag === 3) varint(); // string ref
+      else if (tag === 4) u32();
+      else if (tag === 5) { const n = varint(); for (let i = 0; i < n; i++) varint(); }
+      else if (tag === 6) varint();
+      else if (tag === 7) { f32(); f32(); f32(); f32(); } // compiler writes 4-float vectors
+      else if (tag === 8) { const n = varint(); for (let i = 0; i < n; i++) { varint(); u32(); } }
+      else if (tag === 9) { u8(); varint64(); }
+      else if (tag === 10) { varint(); const pc = varint(); const mc = varint(); for (let i = 0; i < pc + mc; i++) varint(); }
+      else if (tag === 11) { f32(); f32(); f32(); f32(); }
+      else throw new Error('opcode remap: unknown constant tag ' + tag + ' in proto ' + p + ' at byte ' + (pos - 1));
+    }
+    const sizep = varint();
+    for (let i = 0; i < sizep; i++) varint(); // proto refs
+    varint(); // linedefined
+    varint(); // debugname
+    if (u8() !== 0) { // line info
+      const gap = u8();
+      const lines = ((sizecode - 1) >>> gap) + 1;
+      for (let i = 0; i < sizecode; i++) varint();
+      for (let i = 0; i < lines; i++) u32();
+    }
+    if (u8() !== 0) { // debug locals/upvals
+      const n = varint();
+      for (let i = 0; i < n; i++) { varint(); varint(); varint(); u8(); }
+      const m = varint();
+      for (let i = 0; i < m; i++) varint();
+    }
+    const upvalCount = varint(); // version >= 11
+    for (let i = 0; i < upvalCount; i++) { u8(); varint(); }
+    if ((bytecodeid & 0x8) !== 0) varint64(); // version >= 12 compressed flag
+    if (pos !== tailStart + tailLen) throw new Error('opcode remap: proto ' + p + ' walk desynced: landed at ' + pos + ', expected ' + (tailStart + tailLen));
   }
-  if (pos > buf.length) throw new Error('opcode remap: bytecode walk overran the buffer');
+  varint(); // main proto index
+  if (pos !== buf.length) throw new Error('opcode remap: walk finished at ' + pos + ' but buffer has ' + buf.length + ' bytes');
   return buf;
 }
 
