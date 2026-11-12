@@ -65,12 +65,12 @@ function remapBytecodeOpcodes(bytes, perm) {
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
   let pos = 1;
-  const u8 = () => buf[pos++];
+  const u8 = () => { if (pos >= buf.length) throw new Error('opcode remap: bytecode walk overran the buffer at byte ' + pos); return buf[pos++]; };
   const varint = () => { let v = 0; for (let s = 0; s < 5; s++) { const b = u8(); v += (b & 0x7f) * Math.pow(2, 7 * s); if ((b & 0x80) === 0) break; } return v; };
   const typesVersion = u8();
   const stringCount = varint();
   for (let i = 0; i < stringCount; i++) pos += varint();
-  if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } }
+  if (typesVersion === 3) { let b = u8(); while (b !== 0) { varint(); b = u8(); } } // u8() throws past the buffer end, so a desynced walk fails fast instead of spinning forever
   const protoCount = varint();
   for (let p = 0; p < protoCount; p++) {
     const tailLen = varint();
