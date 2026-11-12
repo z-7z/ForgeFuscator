@@ -47,8 +47,10 @@ test('v3.13.41: remapped bytecode no longer parses as standard Luau', () => {
   assert.notEqual(remapped.toString('hex'), bytes.toString('hex'));
   // remapping again with the inverse permutation restores the original
   // stream byte for byte — proof the walk finds exactly the instruction
-  // words and never touches operands or aux slots.
-  const restored = remapBytecodeOpcodes(remapped, invertPermutation(perm));
+  // words and never touches operands or aux slots. The buffer now holds
+  // remapped opcodes, so the walk gets the inverse as its srcMap.
+  const identity = Array.from({ length: 256 }, (_, i) => i);
+  const restored = remapBytecodeOpcodes(remapped, identity, invertPermutation(perm));
   assert.equal(restored.toString('hex'), bytes.toString('hex'));
 });
 

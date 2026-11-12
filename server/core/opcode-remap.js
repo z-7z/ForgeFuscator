@@ -54,12 +54,16 @@ function invertPermutation(perm) {
 }
 
 // Rewrites every instruction word's low byte (the opcode) through perm.
+// perm maps canonical opcodes -> new opcodes; srcMap (optional) maps the
+// opcodes found in the buffer -> canonical, so the same walk handles both
+// fresh compiles (srcMap omitted, buffer holds canonical opcodes) and
+// already-remapped buffers (srcMap = inverse permutation, e.g. restoring).
 // The walk mirrors the engine's deserializer (runtime/vm.lua luau_deserialize,
 // bytecode version 14) SECTION BY SECTION — constants, proto refs, debug and
 // line info included — and asserts it lands exactly where the deserializer
 // lands at the end of every proto (tailStart + tailLen) and at the end of
 // the buffer, so a format drift fails the build instead of corrupting chunks.
-function remapBytecodeOpcodes(bytes, perm) {
+function remapBytecodeOpcodes(bytes, perm, srcMap) {
   const buf = Buffer.from(bytes);
   const modes = loadOpmodes();
   if (buf[0] !== 14) throw new Error('opcode remap: expected bytecode version 14, got ' + buf[0]);
@@ -88,9 +92,10 @@ function remapBytecodeOpcodes(bytes, perm) {
       const wordPos = pos;
       const word = u32();
       const op = word & 0xff;
-      const mode = modes[op];
+      const canonical = srcMap ? srcMap[op] : op;
+      const mode = modes[canonical];
       if (!mode) throw new Error('opcode remap: unknown opcode ' + op + ' at byte ' + wordPos);
-      buf.writeUInt32LE(((word & 0xffffff00) | (perm[op] & 0xff)) >>> 0, wordPos);
+      buf.writeUInt32LE(((word & 0xffffff00) | (perm[canonical] & 0xff)) >>> 0, wordPos);
       if (mode.usesAux) auxNext = true;
     }
     // constants, exactly like the deserializer's constant loop
