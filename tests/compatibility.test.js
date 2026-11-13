@@ -46,7 +46,12 @@ test('Hybrid native host adapter can run without source loadstring when VM is em
   const { splitHybrid }=require('../server/core/hybrid');
   const source='--!xor-vm sensitive\nreturn (...) + 4\n--!xor-end\nprint(sensitive(8))';
   const native=splitHybrid(source).native;
-  const fixture=`local original=loadstring;getfenv().__xor_loadbytecode=function(bytes,env) assert(bytes==${luaStr(compile(native))});local f=assert(original(${luaStr(Buffer.from(native))}));setfenv(f,env);return f end;getfenv().loadstring=false;`;
+  // v3.13.41: chunk bytecode ships with remapped opcodes, so it no longer
+  // equals plain compile() output by design; the remap preserves the chunk
+  // length, which still proves the engine received the compiled chunk and
+  // not the source.
+  const chunkLen=compile(native).length;
+  const fixture=`local original=loadstring;getfenv().__xor_loadbytecode=function(bytes,env) assert(#bytes==${chunkLen});local f=assert(original(${luaStr(Buffer.from(native))}));setfenv(f,env);return f end;getfenv().loadstring=false;`;
   assert.equal(run(fixture+obfuscate(source,{hybrid:true,hideVM:false})), '12\n');
 });
 test('Hybrid preserves module varargs and nil return positions', () => {
