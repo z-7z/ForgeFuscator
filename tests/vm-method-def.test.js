@@ -71,8 +71,15 @@ test('method with multiple parameters', () => {
   assertRuns('local t = {}\nfunction t:sum2(a, b)\nreturn a + b\nend\nprint("p", t:sum2(3, 4))', 'multi params', 'p\t7');
 });
 
-test('method bodies capturing parent locals still fall back', () => {
-  assert.equal(compileVmProgram('local x = 1\nfunction t:m() return x end'), null);
+test('method bodies capturing parent locals enter the VM (v3.13.42)', () => {
+  // v3.13.42: parent-local references become captures (upvalue-by-reference
+  // through the parent register file), so this now compiles instead of
+  // falling back.
+  const program = compileVmProgram('local x = 1\nfunction t:m() return x end');
+  assert.notEqual(program, null);
+  assert.equal(program.functions.length, 1);
+  assert.equal(program.functions[0].captures.length, 1);
+  assert.equal(program.functions[0].captures[0].name, 'x');
 });
 
 test('double colon chain still falls back', () => {

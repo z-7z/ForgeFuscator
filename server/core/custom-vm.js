@@ -198,18 +198,17 @@ function compileVmProgram(source) {
     expectKw('end');
     if (S.failed) return;
     if (sub.ops.length === 0 || sub.vars.size > 250 || sub.globals.size > 200) { S.failed = true; return; }
-    // Reject closures that capture parent locals: such a name would resolve
-    // through the globals table and silently become nil. Falling back to the
-    // normal pipeline keeps behavior correct. The single supported exception
-    // is self-recursion: a `local function f()` body referencing its own
-    // name is mapped to the parent register slot that receives the closure
-    // right after MAKE_FUNCTION, so recursion works instead of failing.
+    // v3.13.42: closures that reference parent locals are captured instead
+    // of rejected. The name stays in the globals table but the emitted
+    // factory maps it to a parent register-file read at CALL time
+    // (regAccess -> nvr[idx] / nv.fv[idx]), which is exactly Lua's
+    // upvalue-by-reference semantics: reads AND writes through the closure
+    // see the parent's live register slot. Self-recursion (v3.13.21) is now
+    // just the generic case of this mechanism — no new opcodes, no emission
+    // changes.
     const captures = [];
     for (const g of sub.globals.keys()) {
-      if (saved.vars.has(g)) {
-        if (selfName !== undefined && g === selfName) captures.push({ name: g, idx: saved.vars.get(g) });
-        else { S.failed = true; return; }
-      }
+      if (saved.vars.has(g)) captures.push({ name: g, idx: saved.vars.get(g) });
     }
     sub.ops.push({ op: 'HALT' });
     saved.functions.push({ params: params.length, captures, program: sub });
