@@ -8,7 +8,7 @@ const rng = require('./rng');
 // the build rng, so --seed replays the VM structure while unseeded
 // builds stay CSPRNG. Encryption material never flows through here.
 
-const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN', 'FOR_IN', 'CALL_TUPLE', 'POW'];
+const OPS = ['PUSH_NUMBER', 'PUSH_STRING', 'LOAD_VAR', 'STORE_VAR', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'CONCAT', 'PRINT', 'HALT', 'GET_GLOBAL', 'GET_PROP', 'SET_PROP', 'DUP', 'POP', 'CALL', 'CALL_METHOD', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE', 'AND', 'OR', 'NOT', 'PUSH_TRUE', 'PUSH_FALSE', 'PUSH_NIL', 'JMP', 'JMP_IF_FALSE', 'MAKE_FUNCTION', 'RETURN', 'MAKE_TABLE', 'LEN', 'FOR_IN', 'CALL_TUPLE', 'POW', 'SET_GLOBAL'];
 const KEYWORDS = new Set(['and', 'end', 'for', 'nil', 'not', 'if', 'in', 'do', 'or', 'else', 'elseif', 'then', 'while', 'repeat', 'until', 'local', 'true', 'false', 'function', 'return', 'break', 'continue', 'type', 'export']);
 // v3.13.36: compound assignment sugar (+=, -=, *=, /=, %=, ..=). Pure
 // parser desugaring — a += b compiles to the same opcode stream as
@@ -124,6 +124,7 @@ function compileVmProgram(source) {
       ops: [], vars: new Map(), labels: new Map(), loopExits: [],
       globals: new Map(), labelCounter: 0, functions: [],
       isFunction, returned: false,
+      declared: new Set(), byValueVars: new Set(), parent: null,
     };
     ctx.globalIndex = (name) => {
       if (!ctx.globals.has(name)) ctx.globals.set(name, ctx.globals.size + 1);
@@ -132,7 +133,7 @@ function compileVmProgram(source) {
     return ctx;
   };
   const normalizeProgram = (ctx) => ({
-    ops: ctx.ops,
+    ops: ctx.ops.map((o) => { if (!o.ext) return o; const c2 = Object.assign({}, o); delete c2.ext; return c2; }),
     varCount: ctx.vars.size,
     globals: Array.from(ctx.globals.keys()),
     labels: ctx.labels,
@@ -187,9 +188,10 @@ function compileVmProgram(source) {
     }
     if (S.fnDepth >= 3 || cur.functions.length >= 16) { S.failed = true; return; }
     S.fnDepth++;
-    const sub = makeCtx(true);
-    for (const name of params) sub.vars.set(name, sub.vars.size + 1);
     const saved = cur;
+    const sub = makeCtx(true);
+    sub.parent = saved;
+    for (const name of params) { sub.vars.set(name, sub.vars.size + 1); sub.declared.add(name); }
     cur = sub;
     parseBlock(['end']);
     cur = saved;
@@ -206,9 +208,36 @@ function compileVmProgram(source) {
     // see the parent's live register slot. Self-recursion (v3.13.21) is now
     // just the generic case of this mechanism — no new opcodes, no emission
     // changes.
+    const inv = new Map(Array.from(sub.vars, ([k3, v3]) => [v3, k3]));
+    const referenced = new Set();
+    (function collectRefs(c) {
+      for (const g of c.globals.keys()) referenced.add(g);
+      for (const op of c.ops) { if (op.ext) { const nm = inv.get(op.idx); if (nm) referenced.add(nm); } }
+      for (const fnDef of c.functions) collectRefs(fnDef.program);
+    })(sub);
     const captures = [];
-    for (const g of sub.globals.keys()) {
-      if (saved.vars.has(g)) captures.push({ name: g, idx: saved.vars.get(g) });
+    for (const g of referenced) {
+      let depth = 0;
+      for (let ctx = saved; ctx; ctx = ctx.parent, depth++) {
+        if (!ctx.vars.has(g)) continue;
+        const idx = ctx.vars.get(g);
+        if (depth === 0) {
+          const byValue = ctx.byValueVars.has(idx);
+          captures.push(byValue ? { name: g, idx, byValue: true } : { name: g, idx });
+        } else {
+          captures.push({ name: g, chained: true, viaIdx: saved.globalIndex(g) });
+        }
+        break;
+      }
+    }
+    const liveCaps = new Map();
+    for (const c of captures) if (!c.byValue) liveCaps.set(c.name, c);
+    if (liveCaps.size > 0) {
+      for (const op of sub.ops) {
+        if (op.op !== 'STORE_VAR' || !op.ext) continue;
+        const nm = inv.get(op.idx);
+        if (nm && liveCaps.has(nm)) { op.op = 'SET_GLOBAL'; op.idx = sub.globalIndex(nm); }
+      }
     }
     sub.ops.push({ op: 'HALT' });
     saved.functions.push({ params: params.length, captures, program: sub });
@@ -424,6 +453,7 @@ function compileVmProgram(source) {
     }
   }
   function store(name) {
+    if (!cur.declared.has(name)) { cur.ops.push({ op: 'STORE_VAR', idx: newVar(name), ext: true }); return; }
     cur.ops.push({ op: 'STORE_VAR', idx: newVar(name) });
   }
   function parseBlock(terminators) {
@@ -612,6 +642,9 @@ function compileVmProgram(source) {
     const kv = newVar(names[0]);
     const vv = names[1] ? newVar(names[1]) : 0;
     const wv = names[2] ? newVar(names[2]) : 0;
+    cur.declared.add(names[0]);
+    if (names[1]) cur.declared.add(names[1]);
+    if (names[2]) cur.declared.add(names[2]);
     cur.ops.push({ op: 'STORE_VAR', idx: itC });
     cur.ops.push({ op: 'STORE_VAR', idx: itS });
     cur.ops.push({ op: 'STORE_VAR', idx: itF });
@@ -665,6 +698,8 @@ function compileVmProgram(source) {
     const limitVar = newVar(base + '_limit');
     const stepVar = newVar(base + '_step');
     const userVar = newVar(nameTok.v);
+    cur.declared.add(nameTok.v);
+    cur.byValueVars.add(userVar);
     cur.ops.push({ op: 'STORE_VAR', idx: stepVar });
     cur.ops.push({ op: 'STORE_VAR', idx: limitVar });
     cur.ops.push({ op: 'STORE_VAR', idx: counterVar });
@@ -908,6 +943,7 @@ function compileVmProgram(source) {
         // Pre-register the function name so a self-recursive body resolves
         // to this register slot instead of the globals table (v3.13.21).
         newVar(nameTok.v);
+        cur.declared.add(nameTok.v);
         parseFunctionLiteral(nameTok.v);
         if (S.failed) return;
         store(nameTok.v);
@@ -936,20 +972,22 @@ function compileVmProgram(source) {
         S.p = lq + 1;
         parseAndOr();
         if (S.failed) return;
+        cur.declared.add(t1.v);
         store(t1.v);
         return;
       }
       if (localNames.length === 0 || localNames.length > 8 || (localNames.length > 1 && !localHasEq)) { S.failed = true; return; }
       S.p = localHasEq ? lq + 1 : lq;
       if (!localHasEq) {
-        for (const ln of localNames) { cur.ops.push({ op: 'PUSH_NIL' }); cur.ops.push({ op: 'STORE_VAR', idx: newVar(ln) }); }
+        for (const ln of localNames) { cur.declared.add(ln); cur.ops.push({ op: 'PUSH_NIL' }); cur.ops.push({ op: 'STORE_VAR', idx: newVar(ln) }); }
         return;
       }
       // v3.13.37.1: temps must be NAME strings (store() maps them through
       // newVar); the first push accidentally stored newVar indices as names
       // so every target read back nil.
-      const tempName = (prefix) => { let nm; do { nm = prefix + (cur.labelCounter++); } while (cur.vars.has(nm)); return nm; };
+      const tempName = (prefix) => { let nm; do { nm = prefix + (cur.labelCounter++); } while (cur.vars.has(nm)); cur.declared.add(nm); return nm; };
       const localTemps = localNames.map(() => tempName('__ml_'));
+      for (const ln of localNames) cur.declared.add(ln);
       let lei = 0;
       for (;;) {
         parseAndOr();
@@ -1040,7 +1078,7 @@ function compileVmProgram(source) {
       }
       if (assignOk && tokens[aq] && tokens[aq].t === '=' && assignNames.length >= 2 && assignNames.length <= 8) {
         S.p = aq + 1;
-        const tempName = (prefix) => { let nm; do { nm = prefix + (cur.labelCounter++); } while (cur.vars.has(nm)); return nm; };
+        const tempName = (prefix) => { let nm; do { nm = prefix + (cur.labelCounter++); } while (cur.vars.has(nm)); cur.declared.add(nm); return nm; };
         const assignTemps = assignNames.map(() => tempName('__ma_'));
         let aei = 0;
         for (;;) {
@@ -1156,7 +1194,7 @@ function instrSize(instr) {
   if (instr.op === 'PUSH_NUMBER' || instr.op === 'PUSH_STRING') return 2 + Buffer.from(instr.text, 'utf8').length;
   if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') return 3;
     if (instr.op === 'FOR_IN') return 9;
-  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'CALL_TUPLE' || instr.op === 'MAKE_FUNCTION') return 2;
+  if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR' || instr.op === 'GET_GLOBAL' || instr.op === 'SET_GLOBAL' || instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'CALL_TUPLE' || instr.op === 'MAKE_FUNCTION') return 2;
   return 1;
 }
 
@@ -1195,7 +1233,7 @@ function serializeProgram(program, profile, opRot = 0, regRot = 0) {
       enc([data.length]);
       enc(data);
     } else if (instr.op === 'LOAD_VAR' || instr.op === 'STORE_VAR') enc([regEnc(instr.idx)]);
-    else if (instr.op === 'GET_GLOBAL') enc([instr.idx]);
+    else if (instr.op === 'GET_GLOBAL' || instr.op === 'SET_GLOBAL') enc([instr.idx]);
     else if (instr.op === 'CALL' || instr.op === 'CALL_METHOD' || instr.op === 'CALL_TUPLE') enc([instr.count]);
     else if (instr.op === 'MAKE_FUNCTION') enc([instr.fnIndex]);
     else if (instr.op === 'JMP' || instr.op === 'JMP_IF_FALSE') {
@@ -1277,7 +1315,7 @@ function emitDispatchTree(readExpr, bodies, dispatch, profile, canaryGen, errMsg
   return emitRange(0, items.length);
 }
 
-function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts, opRot = 0, regRot = 0) {
+function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, funcDefs, funcOpts, opRot = 0, regRot = 0, setterExprs = null) {
   const defs = funcDefs || [];
   // v3.13.31: emitted morph-chain constants (string fragments spliced into
   // the generated Luau); fallbacks keep hand-built profiles consistent with
@@ -1355,6 +1393,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // (non-trace-resistant only — TR keeps it in the state table).
   const nm2 = names[(traceResistant ? 39 : 25) + defs.length];
   const nm3 = traceResistant ? nm2 : names[26 + defs.length];
+  const ngsName = traceResistant ? names[35 + defs.length] : names[24];
+  const ngsStmts = (setterExprs || []).map((s2, i2) => (s2 ? ngsName + '[' + (i2 + 1) + ']=' + s2 + ' ' : '')).join('');
   // v3.13.30 (lazy pieces): every real piece ships with a second per-build
   // affine byte mask (seed + index*mul, drawn per piece) on top of the
   // interpreter's rolling mask. The reader resolves the containing piece
@@ -1431,14 +1471,30 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // parent register file slot that receives the closure right after
     // MAKE_FUNCTION (see parseFunctionLiteral); every other global keeps
     // its literal name. Both are emitted as table-value expressions.
-    const caps = new Map((fd.captures || []).map((c) => [c.name, c.idx]));
+    const caps = new Map(), byVal = new Map(), chain = new Map();
+    for (const c of (fd.captures || [])) {
+      if (c.chained) chain.set(c.name, c.viaIdx);
+      else if (c.byValue) byVal.set(c.name, c.idx);
+      else caps.set(c.name, c.idx);
+    }
     const regAccess = (idx) => (traceResistant ? names[0] + '.' + names[18] + '[' + idx + ']' : names[5] + '[' + idx + ']');
-    const globalExprs = (fd.program.globals || []).map((g) => (caps.has(g) ? regAccess(caps.get(g)) : g));
+    const envExpr = traceResistant ? names[0] + '.' + names[25] : names[13];
+    const globalExprs = (fd.program.globals || []).map((g) => {
+      if (caps.has(g)) return '{[1]=function() return ' + regAccess(caps.get(g)) + ' end,[2]=true}';
+      if (byVal.has(g)) return '{[1]=(' + regAccess(byVal.get(g)) + ')}';
+      if (chain.has(g)) return '{[1]=function() local ce=' + envExpr + '[' + chain.get(g) + '] if type(ce)=="table" then if ce[2] then return ce[1]() end return ce[1] end return ce end,[2]=true}';
+      return g;
+    });
+    const childSetters = (fd.program.globals || []).map((g) => {
+      if (caps.has(g)) return 'function(v) ' + regAccess(caps.get(g)) + '=v end';
+      if (chain.has(g)) return 'function(v) ' + ngsName + '[' + chain.get(g) + '](v) end';
+      return null;
+    });
     // v3.13.30: each function body draws its own opcode/register rotations,
     // so no two programs in one build share an operand encoding.
     const rotF = rng.randomInt(0, 254);
     const regRotF = rng.randomInt(0, 249);
-    const sub = emitVmSource(serializeProgram(fd.program, profile, rotF, regRotF), profile, fd.program.varCount, traceResistant, globalExprs, fd.program.functions, { paramCount: fd.params }, rotF, regRotF);
+    const sub = emitVmSource(serializeProgram(fd.program, profile, rotF, regRotF), profile, fd.program.varCount, traceResistant, globalExprs, fd.program.functions, { paramCount: fd.params }, rotF, regRotF, childSetters);
     return 'local function ' + names[(traceResistant ? 35 : 23) + i] + '(...) ' + sub + ' end ';
   });
   const factoryTable = defs.length === 0 ? '' : (traceResistant ? '' : 'local ' + nfnt + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[(23) + i]).join(',') + '} ');
@@ -1485,7 +1541,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
       LOAD_VAR: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fv) + '[' + regDec(V(fx)) + ']',
       STORE_VAR: V(fx) + '=' + nr + '() ' + V(fv) + '[' + regDec(V(fx)) + ']=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1',
       PRINT: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 print(' + V(fx) + ')',
-      GET_GLOBAL: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fst) + '[' + V(fs) + ']=' + V(fe) + '[' + V(fx) + ']',
+      GET_GLOBAL: V(fx) + '=' + nr + '() ' + V(fs) + '=' + V(fs) + '+1 ' + V(fy) + '=' + V(fe) + '[' + V(fx) + '] if type(' + V(fy) + ')=="table" then if ' + V(fy) + '[2] then ' + V(fy) + '=' + V(fy) + '[1]() else ' + V(fy) + '=' + V(fy) + '[1] end end ' + V(fst) + '[' + V(fs) + ']=' + V(fy),
+      SET_GLOBAL: V(fx) + '=' + nr + '() ' + V(frv) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fs) + '=' + V(fs) + '-1 ' + ngsName + '[' + V(fx) + '](V(frv))',
       GET_PROP: V(fx) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fs) + '=' + V(fs) + '-1 ' + V(fst) + '[' + V(fs) + ']=' + V(fy) + '[' + V(fx) + ']',
       SET_PROP: V(fz) + '=' + V(fst) + '[' + V(fs) + '] ' + V(fx) + '=' + V(fst) + '[' + V(fs) + '-1] ' + V(fy) + '=' + V(fst) + '[' + V(fs) + '-2] ' + V(fs) + '=' + V(fs) + '-3 ' + V(fy) + '[' + V(fx) + ']=' + V(fz),
       HALT: wipeScatter + ' break',
@@ -1533,10 +1590,10 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     // v3.13.21: the state table is declared before the factories so a
     // self-recursive factory can read its closure from the register file
     // (nv.fv); the factory table is then assigned onto the state table.
-    const stateExtra = ',' + frv + '=nil,' + nm2 + '=' + morphInit;
+    const stateExtra = ',' + frv + '=nil,' + nm2 + '=' + morphInit + ',' + ngsName + '={};';
     const argBind = funcOpts ? V(fap) + '=table.pack(...) ' + V(fak) + '=1 while ' + V(fak) + '<=' + funcOpts.paramCount + ' do ' + V(fv) + '[' + V(fak) + ']=' + V(fap) + '[' + V(fak) + '] ' + V(fak) + '=' + V(fak) + '+1 end ' : '';
     const fnTable = defs.length ? nv + '.' + ffn + '={' + defs.map((_, i) => '[' + (i + 1) + ']=' + names[35 + i]).join(',') + '} ' : '';
-    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + e91Globals + '}' + stateExtra + '} ' + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(fx) + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(V(fp)) + ',' + RA + '),bit32.rshift(' + pieceExpr(V(fp)) + ',' + RAc + ')),255)-bit32.band(' + V(fm) + ',255))%256),bit32.band(' + V(nm2) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
+    return scatterTable + circuitCode + 'local ' + nv + '={' + fp + '=1,' + fst + '={},' + fs + '=0,' + fv + '=table.create(' + ((varCount || 0) + profile.pad) + '),' + fm + '=' + maskInit + ',' + fe + '={' + e91Globals + '}' + stateExtra + '} ' + ngsStmts + factories.join('') + fnTable + argBind + 'local function ' + nr + '() ' + V(fm) + '=(' + V(fm) + '*1664525+1013904223)%4294967296 ' + V(nm2) + '=(' + V(nm2) + '*' + MA + '+' + MC + ')%4294967296 ' + V(fx) + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(V(fp)) + ',' + RA + '),bit32.rshift(' + pieceExpr(V(fp)) + ',' + RAc + ')),255)-bit32.band(' + V(fm) + ',255))%256),bit32.band(' + V(nm2) + ',255)) ' + V(fp) + '=' + V(fp) + '+1 return ' + V(fx) + ' end while true do ' + V(fo) + '=(((' + nr + '()-1-' + opRot + ')%255)+1) ' + chain;
   }
   const regDec = (x) => '(((' + x + '-1-' + regRot + ')%250)+1)';
   const bodies = {
@@ -1545,7 +1602,8 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
     LOAD_VAR: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + nvr + '[' + regDec(nx) + ']',
     STORE_VAR: 'local ' + nx + '=' + nrb + '() ' + nvr + '[' + regDec(nx) + ']=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1',
     PRINT: 'local ' + nx + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 print(' + nx + ')',
-    GET_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 ' + nst + '[' + nsp + ']=' + ne + '[' + nx + ']',
+    GET_GLOBAL: 'local ' + nx + '=' + nrb + '() ' + nsp + '=' + nsp + '+1 local ' + names[23] + '=' + ne + '[' + nx + '] if type(' + names[23] + ')=="table" then if ' + names[23] + '[2] then ' + names[23] + '=' + names[23] + '[1]() else ' + names[23] + '=' + names[23] + '[1] end end ' + nst + '[' + nsp + ']=' + names[23],
+    SET_GLOBAL: 'local ' + na + '=' + nrb + '() local ' + nfu + '=' + nst + '[' + nsp + '] ' + nsp + '=' + nsp + '-1 ' + ngsName + '[' + na + '](' + nfu + ')',
     GET_PROP: 'local ' + nx + '=' + nst + '[' + nsp + '] local ' + ny + '=' + nst + '[' + nsp + '-1] ' + nsp + '=' + nsp + '-1 ' + nst + '[' + nsp + ']=' + ny + '[' + nx + ']',
     SET_PROP: 'local ' + nz + '=' + nst + '[' + nsp + '] local ' + nx + '=' + nst + '[' + nsp + '-1] local ' + ny + '=' + nst + '[' + nsp + '-2] ' + nsp + '=' + nsp + '-3 ' + ny + '[' + nx + ']=' + nz,
     HALT: wipeScatter + ' break',
@@ -1591,7 +1649,7 @@ function emitVmSource(bytecode, profile, varCount, traceResistant, globalNames, 
   // v3.13.21: locals are declared before the factories (and the factory
   // table) so a self-recursive factory can read its closure from the
   // register file slot instead of a not-yet-declared upvalue.
-  return scatterTable + circuitCode + 'local ' + ne + '={' + e91Globals + '} local ' + nm + '=' + maskInit + ' local ' + nm3 + '=' + morphInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 local ' + nx + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc) + ',' + RA + '),bit32.rshift(' + pieceExpr(npc) + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
+  return scatterTable + circuitCode + 'local ' + ne + '={' + e91Globals + '} local ' + nm + '=' + maskInit + ' local ' + nm3 + '=' + morphInit + ' local ' + npc + '=1 local ' + nst + '={} local ' + nsp + '=0 local ' + nvr + '=table.create(' + ((varCount || 0) + profile.pad) + ') local ' + nrv + '=nil ' + ngsStmts + ' + factories.join('') + factoryTable + argBind + 'local function ' + nrb + '() ' + nm + '=(' + nm + '*1664525+1013904223)%4294967296 ' + nm3 + '=(' + nm3 + '*' + MA + '+' + MC + ')%4294967296 local ' + nx + '=bit32.bxor(((bit32.band(bit32.bor(bit32.lshift(' + pieceExpr(npc) + ',' + RA + '),bit32.rshift(' + pieceExpr(npc) + ',' + RAc + ')),255)-bit32.band(' + nm + ',255))%256),bit32.band(' + nm3 + ',255)) ' + npc + '=' + npc + '+1 return ' + nx + ' end while true do local ' + nop + '=(((' + nrb + '()-1-' + opRot + ')%255)+1) ' + chain;
 }
 
 module.exports = { OPS, compileVmProgram, buildProfile, serializeProgram, emitVmSource };
