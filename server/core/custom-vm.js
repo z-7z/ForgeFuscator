@@ -835,7 +835,10 @@ function compileVmProgram(source) {
       parseAndOr();
       if (S.failed) return;
       cur.ops.push({ op: COMPOUND_OPS[first.t] });
-      cur.ops.push({ op: 'STORE_VAR', idx: newVar(rootTok.v) });
+      // v3.13.42.1: an undeclared target is an upvalue/global write - tag it
+      // ext so MAKE_FUNCTION can rewrite it to SET_GLOBAL for captures.
+      const cmpIdx = newVar(rootTok.v);
+      cur.ops.push(cur.declared.has(rootTok.v) ? { op: 'STORE_VAR', idx: cmpIdx } : { op: 'STORE_VAR', idx: cmpIdx, ext: true });
       return;
     }
     if (!first || (first.t !== '.' && first.t !== '[')) { S.failed = true; return; }
