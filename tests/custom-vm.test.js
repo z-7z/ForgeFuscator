@@ -30,7 +30,11 @@ test('VM compiler rejects unsupported sources', () => {
   assert.notEqual(compileVmProgram('local t = {}\nfunction t:m() print(1) end'), null);
   // a double-colon chain is still outside the subset
   assert.equal(compileVmProgram('function t:a:b() print(1) end'), null);
-  assert.equal(compileVmProgram('local x=1 local function f() return x end'), null);
+  // v3.13.42.1: closures capture parent locals (live upvalues) instead of being rejected
+  const capProgram = compileVmProgram('local x=1 local function f() return x end');
+  assert.notEqual(capProgram, null);
+  assert.equal(capProgram.functions.length, 1);
+  assert.deepEqual(capProgram.functions[0].captures, [{ name: 'x', idx: 1 }]);
   assert.equal(compileVmProgram('x'.repeat(32769)), null);
   assert.equal(compileVmProgram(''), null);
 });
