@@ -3,7 +3,7 @@
     "file": "aes128.lua",
     "input": "Tests/Macro/aes128.lua",
     "output": "Samples/Macro/aes128.lua",
-    "seed": 3590759941,
+    "seed": 3245849815,
     "macroUsed": [
       "EAT_ASSUME",
       "EAT_FUNCTION",
@@ -13,19 +13,19 @@
       "EAT_STRING"
     ],
     "config": {
-      "seed": 3590759941,
+      "seed": 3245849815,
       "compression": true
     },
-    "bytes": 115839,
+    "bytes": 120328,
     "sourceSha256": "8409d5fddbd9561a5cf5d88774d0010a92e8bfe296121e37509c125ec8132f3e",
-    "outputSha256": "f8bfc10ab1a398cab7dea691b223118fe3b0b78ad6adaee759921db397a81a6b",
+    "outputSha256": "e00aa4dcf3c5effee5db45adf7577b3d7f877db10a9fd84af466074bc7098fe6",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "bignum.lua",
     "input": "Tests/Macro/bignum.lua",
     "output": "Samples/Macro/bignum.lua",
-    "seed": 2710302236,
+    "seed": 2506917417,
     "macroUsed": [
       "EAT_ASSUME",
       "EAT_FUNCTION",
@@ -35,19 +35,19 @@
       "EAT_STRING"
     ],
     "config": {
-      "seed": 2710302236,
+      "seed": 2506917417,
       "compression": true
     },
-    "bytes": 115613,
+    "bytes": 117354,
     "sourceSha256": "3bab4a5da58a81229be7371060a32e2690ecbddec9fea9ec2b67350ac305a8a6",
-    "outputSha256": "9e38e16fdd7c08b09bcf039462e932d06a2676f65ba757b292ecc08de49f6241",
+    "outputSha256": "7b990a82600839331ca18725e6b9a6d2e97645b670439117b3f63ff2eb4baf98",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "bytecode_vm.lua",
     "input": "Tests/Macro/bytecode_vm.lua",
     "output": "Samples/Macro/bytecode_vm.lua",
-    "seed": 3506968791,
+    "seed": 2133314844,
     "macroUsed": [
       "EAT_ASSUME",
       "EAT_FUNCTION",
@@ -57,19 +57,19 @@
       "EAT_STRING"
     ],
     "config": {
-      "seed": 3506968791,
+      "seed": 2133314844,
       "compression": true
     },
-    "bytes": 101135,
+    "bytes": 103776,
     "sourceSha256": "c78ae1bbdd37a082dc8bd959b89a000a8a164f7462b25708224e0648fbf20002",
-    "outputSha256": "f6be046c080d0bdacce52cd69a0d8dd08fd7be2e0806b13addaa15dcb134483e",
+    "outputSha256": "34e1ff0f9e3447dc5d7675bc0204a1aa43e40cc5fd547e13fdcf2c22c32d9391",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "fft.lua",
     "input": "Tests/Macro/fft.lua",
     "output": "Samples/Macro/fft.lua",
-    "seed": 2053552743,
+    "seed": 1958547083,
     "macroUsed": [
       "EAT_ASSUME",
       "EAT_FUNCTION",
@@ -79,19 +79,19 @@
       "EAT_STRING"
     ],
     "config": {
-      "seed": 2053552743,
+      "seed": 1958547083,
       "compression": true
     },
-    "bytes": 84619,
+    "bytes": 85660,
     "sourceSha256": "319d1f9b29d1a3a5f823e694ad1670e4b422ae812f1a298e010d765c3f3ffad5",
-    "outputSha256": "cdaa8d4aa77c0f21d135fb110a49d5ce38404dedae40c53558eac7b9f5d222b3",
+    "outputSha256": "e4aff6be10c9d2ac41823538ec67f0a8ae4eb36d9059d3f7c0d02a4861e2ca9d",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "graphs.lua",
     "input": "Tests/Macro/graphs.lua",
     "output": "Samples/Macro/graphs.lua",
-    "seed": 719310477,
+    "seed": 3907891440,
     "macroUsed": [
       "EAT_ASSUME",
       "EAT_FUNCTION",
@@ -100,19 +100,19 @@
       "EAT_SECRET"
     ],
     "config": {
-      "seed": 719310477,
+      "seed": 3907891440,
       "compression": true
     },
-    "bytes": 99792,
+    "bytes": 105439,
     "sourceSha256": "8c80a18e622a7f324b6b93e34cc6a04c256096f8b4595a1347b2be64e30a7547",
-    "outputSha256": "11c1d9b3c7e4935814c499e3c8d1cb4630562f9ef1d43e833785eab2e6100119",
+    "outputSha256": "143fb55a0e6148a44e3e8ba8bac9991b651b58e71a29c7281be1cdafdeb58451",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "life.lua",
     "input": "Tests/Macro/life.lua",
     "output": "Samples/Macro/life.lua",
-    "seed": 2509642617,
+    "seed": 1649995925,
     "macroUsed": [
       "EAT_ASSUME",
       "EAT_FUNCTION",
@@ -121,19 +121,19 @@
       "EAT_SECRET"
     ],
     "config": {
-      "seed": 2509642617,
+      "seed": 1649995925,
       "compression": true
     },
-    "bytes": 78160,
+    "bytes": 84222,
     "sourceSha256": "f3c13cfd24d8630c53f09f9b3ddf1039d5d4f9b2b4d60db2018a61ad5f3bb823",
-    "outputSha256": "feb33b7ddfe014c8a461aea90249ca43e9fe414a6fdc412bb89a82537faec7fa",
+    "outputSha256": "e2bf260674647fb2b7df6f1a4293b8c30d30aa23d0cc7ee86662a677f7fa31dd",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "sha.lua",
     "input": "Tests/Macro/sha.lua",
     "output": "Samples/Macro/sha.lua",
-    "seed": 1377306419,
+    "seed": 3471005838,
     "macroUsed": [
       "EAT_FUNCTION",
       "EAT_NUMBER",
@@ -142,19 +142,19 @@
       "EAT_STRING"
     ],
     "config": {
-      "seed": 1377306419,
+      "seed": 3471005838,
       "compression": true
     },
-    "bytes": 127754,
+    "bytes": 131522,
     "sourceSha256": "114e99b9af839a7544f0d1118841865abb228fc68e1f83202e94a12038dd2771",
-    "outputSha256": "9f7c9b115dd1adf308c2fda6b310dd34f7be4a6f107f0cdac7b756cfc3fa0af9",
+    "outputSha256": "9845a1069e8fee3f8ea444b2cc4c09c98b291e2ce0c9621e159294d75dd0216d",
     "validation": "Luau compile; runtime not checked by sample generator"
   },
   {
     "file": "sha_inlined.lua",
     "input": "Tests/Macro/sha_inlined.lua",
     "output": "Samples/Macro/sha_inlined.lua",
-    "seed": 1988553153,
+    "seed": 716312503,
     "macroUsed": [
       "EAT_FUNCTION",
       "EAT_NUMBER",
@@ -163,12 +163,12 @@
       "EAT_STRING"
     ],
     "config": {
-      "seed": 1988553153,
+      "seed": 716312503,
       "compression": true
     },
-    "bytes": 132248,
+    "bytes": 131705,
     "sourceSha256": "74bd51572c3fa603bc4ab029f29d65f1454c503d27a42c34aa541fcd0c04b4bf",
-    "outputSha256": "c3d9f41875b9371b051a7111860e81d723ab228d4a65931fbe06cad3b2493cad",
+    "outputSha256": "90799e8a8cb39acdf0e8b18942caa6479a4ce01987b519f59691e0ae45969844",
     "validation": "Luau compile; runtime not checked by sample generator"
   }
 ]

@@ -1,7 +1,9 @@
 ## 7.0.0
 
 ```diff
-+ [ Changed ] Rebrand to ForgeFuscator v7: the watermark line is now `-- ForgeFuscator v7 | sealed virtual machine`, runtime brand strings, CLI banner, package identity and tool paths follow the new name. Upstream Eatfuscator 0.56.7 stays credited in README and LICENSE.
++ [ Changed ] Rebrand to ForgeFuscator v7: the watermark line is now `-- This file was protected using ForgeFuscator v7 [https://github.com/z-7z/test]`, runtime brand strings, CLI banner, package identity and tool paths follow the new name. Upstream Eatfuscator 0.56.7 stays credited in README and LICENSE.
++ [ Changed ] The build shell now follows the Luraph v15.2 silhouette: a Luraph-format header comment over `return setmetatable({host key slots, _=bootstrap, l=[=[EAT- payload]=], P=runner}, {M=powers table, v=per-build magic}):P()(...)`. Compressed builds carry the Zstandard frame in the visible `l` long-bracket field; the decompressed loader gets the same setmetatable/P wrapper with its canary in `l`.
++ [ Added ] Shell seal: before a byte of payload decodes, the bootstrap verifies the metatable (per-build magic, powers table invariants), the `l` marker and exact length, and the type of every host key slot; the decompressed loader's P runner repeats the checks against the same baked values. Stripping the metatable, patching a slot or truncating `l` fails with the same opaque quarantine as a bad frame check.
 + [ Added ] `--executor roblox|delta|krnl|generic` packaging profiles for executor hosts. krnl and generic skip the outer Zstandard frame so no EncodingService is required; roblox and delta keep the default envelope. Every protection layer stays at its default — packaging only.
 + [ Added ] Host profiles `roblox-delta` and `roblox-krnl`: a genuine DataModel with executor-injected globals (getgenv, getrawmetatable, hookfunction, file APIs) must run the payload while fake-DataModel profiles still stop. The host matrix passes 30 of 30.
 + [ Added ] `ARCHITECTURE.ar.md` documents the VM build, the per-build randomization inventory and the anti-tamper chain as understood during the fork.

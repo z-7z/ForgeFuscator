@@ -22,11 +22,24 @@ function extractPacked(text) {
   }
   if (!alphabet) throw new Error("bootstrap alphabet not found");
   const tail = input.slice(end + close.length);
-  const sizeMatch = /^\s*local\s+[A-Za-z_][A-Za-z0-9_]*=(\d+)\b/.exec(tail);
-  const keyMatch = /\([A-Za-z_][A-Za-z0-9_]*\*(\d+)\+(\d+)\)%256\)%256(?:\)|\s)/.exec(tail);
-  if (!sizeMatch || !keyMatch) throw new Error("bootstrap size or byte transform not found");
-  const size = Number(sizeMatch[1]), k1 = Number(keyMatch[1]), k2 = Number(keyMatch[2]);
+  // The bootstrap body sits before the `l` field now, so the packed size and
+  // the byte transform are in the prefix (or anywhere in the file), not in the
+  // tail. The size is recognised by its relation to the packed length: every
+  // 4 bytes spell 5 symbols, so only one local in the file can satisfy it.
   const data = blob.slice(4);
+  let size = null;
+  const sizeRe = /local\s+[A-Za-z_][A-Za-z0-9_]*=(\d+)\b/g;
+  let sm;
+  while ((sm = sizeRe.exec(input))) {
+    const v = Number(sm[1]);
+    if (v >= 0 && Math.ceil(v / 4) * 5 === data.length) {
+      if (size !== null && size !== v) throw new Error("ambiguous packed length");
+      size = v;
+    }
+  }
+  const keyMatch = /\([A-Za-z_][A-Za-z0-9_]*\*(\d+)\+(\d+)\)%256\)%256(?:\)|\s)/.exec(input);
+  if (size === null || !keyMatch) throw new Error("bootstrap size or byte transform not found");
+  const k1 = Number(keyMatch[1]), k2 = Number(keyMatch[2]);
   if (data.length % 5 || size > data.length / 5 * 4 || size < 0) throw new Error("invalid packed length");
   const out = Buffer.alloc(size);
   let pos = 0;

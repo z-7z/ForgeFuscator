@@ -26,7 +26,7 @@ const { createRNG, createKeyring } = require("../Core/rng");
 // "Protected By ... | link" banner. Same contract as before - one comment
 // line above the single code line, and the brand substring must be present
 // so validate() can confirm the banner belongs to this build.
-const WATERMARK_LINE = "-- ForgeFuscator v7 | sealed virtual machine";
+const WATERMARK_LINE = "-- This file was protected using ForgeFuscator v7 [https://github.com/z-7z/test]";
 
 // The banner is on by default and `--setting watermark:false` removes it. It is
 // the only readable text allowed in a build, so it is also the only thing that
@@ -49,9 +49,11 @@ function collapseToSingleLine(src) {
 
 
 
-const WRAPPER_SUFFIX = "end})[1]({...})";
+// The artifact's tail: the setmetatable shell closes and hands control to the
+// P runner, which forwards the table and the chunk arguments to the entry.
+const WRAPPER_SUFFIX = "}):P()(...)";
 
-const WRAPPER_SUFFIX_RE = /end\}\)\[(?:0x)?1\]"[^"]*"$|end\}\)\[(?:0x)?1\]\(\{\.\.\.\}\)$|end\}\)\[(?:0x)?1\]\(\)$/;
+const WRAPPER_SUFFIX_RE = /\}\):P\(\)\(\.\.\.\)$/;
 
 function makeKeyFactory(rng) {
   const used = new Set();
@@ -569,7 +571,7 @@ function validate(code, options = {}) {
   if (codeLines.length !== 1) problems.push("output must be one code line, optionally under a watermark line");
   if (/[\r]/.test(code)) problems.push("carriage return in output");
 
-  const prefix = `return({function(...)`;
+  const prefix = `return setmetatable({[`;
   if (!codeLines[0] || !codeLines[0].startsWith(prefix)) problems.push("wrapper prefix mismatch");
   if (!WRAPPER_SUFFIX_RE.test(code)) problems.push("wrapper suffix mismatch");
   if (!code.includes(BRAND)) problems.push("brand missing");
@@ -1178,7 +1180,7 @@ function createStringPool({ rng, call, locals }) {
 // the result to loadstring. That is what "compressed VM" means in the artifacts
 // people compare against: the interpreter does not exist as source in the file,
 // it exists as source in memory, once, for as long as the chunk takes to run.
-function emitLoadstringEnvelope(inner, { rng, spool, alpha }) {
+function emitLoadstringEnvelope(inner, { rng, spool, alpha, self, seal }) {
   const zstd = require("../Codec/zstd");
   const raw = Buffer.from(inner, "latin1");
   const packed = zstd.compress(raw);
@@ -1246,6 +1248,7 @@ function emitLoadstringEnvelope(inner, { rng, spool, alpha }) {
   const p_w = alpha.mint(), p_d = alpha.mint(), p_e = alpha.mint(), p_j = alpha.mint();
   const p_buf = alpha.mint(), p_store = alpha.mint(), p_write = alpha.mint(), p_tostring = alpha.mint();
   const p_game = alpha.mint(), p_service = alpha.mint(), p_enum = alpha.mint(), p_check = alpha.mint();
+  const p_mt = alpha.mint();
   const lua = [
     // getfenv is the one name the artifact spells: without an environment there
     // is nothing to ask for anything else.
@@ -1260,9 +1263,18 @@ function emitLoadstringEnvelope(inner, { rng, spool, alpha }) {
     `local ${A}=${luaStr(table.join(""))}`,
     `local ${G}={}`,
     `local ${p_i}=1 while ${p_i}<=${radix} do ${G}[${alpha.sub}(${A},${p_i},${p_i})]=${p_i}-1 ${p_i}=${p_i}+1 end`,
-    `local ${T}=${luaStr(blob)}`,
+    `local ${T}=${self}.l`,
     `local ${L}=${packed.length}`,
     `local ${p_oi}=0 local ${p_check}=0`,
+    // Shell seal. The setmetatable envelope around this bootstrap still has to
+    // be the one the build produced: a stripped or swapped metatable, a patched
+    // host slot, a truncated or replaced `l` payload each change a value this
+    // block pins, and the failure is the same opaque quarantine as a bad frame
+    // check - before a single byte of the payload is decoded.
+    `local ${p_mt}=${alpha.env}[${S("getmetatable")}](${self})`,
+    `if ${alpha.env}[${S("type")}](${self})~=${S("table")} or ${p_mt}==nil or ${p_mt}.v~=${JSON.stringify(seal.magic)} or ${alpha.env}[${S("type")}](${p_mt}.M)~=${S("table")} or ${p_mt}.M[0]~=1 or ${p_mt}.M[32]~=4294967296 then ${alpha.err}(${alpha.cat}({})) end`,
+    `if ${alpha.env}[${S("type")}](${T})~=${S("string")} or ${alpha.sub}(${T},1,4)~=${S("EAT-")} or #${T}~=${blob.length} then ${alpha.err}(${alpha.cat}({})) end`,
+    ...seal.keys.map((k) => `if ${alpha.env}[${S("type")}](${self}[0x${k}])~=${S("function")} then ${alpha.err}(${alpha.cat}({})) end`),
     `local ${p_buf}=${alpha.env}[${S("buffer")}]`,
     `local ${p_store}=${p_buf}[${S("create")}](${L})`,
     `local ${p_write},${p_tostring}=${p_buf}[${S("writeu8")}],${p_buf}[${S("tostring")}]`,
@@ -1284,7 +1296,9 @@ function emitLoadstringEnvelope(inner, { rng, spool, alpha }) {
     `if ${alpha.fn}==nil then ${alpha.err}(${alpha.cat}({})) end`,
     `return ${alpha.fn}(...)`,
   ];
-  return lua;
+  // The caller hoists `blob` into the shell's `l` field, so the payload lives
+  // as one visible long-bracket literal instead of a local inside the body.
+  return { lua, blob };
 }
 
 function attestLua(target, opts = {}) {
@@ -2373,9 +2387,43 @@ function hostGateLua(target, trapCall, opts = {}) {
     });
     code = code.replace(NAMES_MARK, () => fixRefs(bankLua));
   }
+  const shellState = {};
   {
+    // The Luraph-style shell: host key slots, the `l` payload field, the P
+    // runner and a metatable carrying a powers table plus a per-build magic
+    // string. The same values are baked into the runtime template's own shell
+    // (the `__SHELL*__` marks below) and into the envelope body's seal, so a
+    // patched field on either shell fails before the payload decodes.
+    const shellMagic = "[" + Array.from({ length: 5 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(rng() * 32)]).join("") + "]";
+    const shellLibs = [
+      ["string", "sub"], ["string", "byte"], ["string", "char"], ["string", "format"],
+      [null, "type"], [null, "assert"], [null, "error"], [null, "tostring"],
+      [null, "tonumber"], [null, "getmetatable"],
+      ["table", "concat"], ["table", "insert"],
+    ];
+    if (target !== "portable") {
+      shellLibs.push(["buffer", "create"], ["buffer", "writeu8"], ["buffer", "tostring"]);
+    }
+    const keyBase = 0x21 + Math.floor(rng() * 12);
+    const shellKeys = shellLibs.map((lib, i) => ({
+      hex: (keyBase + i * 0x0B).toString(16).toUpperCase(),
+      ref: lib[0] ? `${lib[0]}.${lib[1]}` : lib[1],
+    }));
+    const shellPowers = "[0]=" + Array.from({ length: 33 }, (_, i) => String(2 ** i)).join(",");
+    const shellT = payload.name();
+    const shellKeyFields = shellKeys.map((k) => `[0x${k.hex}]=${k.ref}`).join(",");
+    const shellSeal = shellKeys.map((k) => ` or type(${shellT}[0x${k.hex}])~="function"`).join("");
+    code = code.split("__SHELLMAGIC__").join(JSON.stringify(shellMagic));
+    code = code.split("__SHELLKEYS__").join(shellKeyFields);
+    code = code.split("__SHELLPOWERS__").join(shellPowers);
+    code = code.split("__SHELLSEAL__").join(shellSeal);
+    code = code.split("__SHELLT__").join(shellT);
     code = code.replace(/\(\s*"__TAILSTR__"\s*\)/, () => luaStr(tailBlob));
     code = code.split("__TAILLAYER__").join(layersTuple(tailLayers));
+    // Reused by the outer (visible) shell built after the envelope step.
+    shellState.magic = shellMagic;
+    shellState.keys = shellKeys;
+    shellState.powers = shellPowers;
   }
   code = code.replace(DATA_MARK, () => fixRefs(dataLua));
   code = code.replace("__SPOOL__", () => fixRefs(spool.render()));
@@ -2478,20 +2526,34 @@ function hostGateLua(target, trapCall, opts = {}) {
       n: pn("__V9117__"), out: pn("__V9118__"), src: pn("__V9119__"), fn: pn("__V9120__"),
       mint: () => payload.name(),
     };
-    const body = emitLoadstringEnvelope(code, { rng, spool: envelopePool, alpha: names });
+    // The bootstrap body runs first: every word it reaches through the string
+    // pool has to be registered before the pool renders itself into `decls`.
+    const wrapperSelf = payload.name();
+    const { lua: envBody, blob: envelopeBlob } = emitLoadstringEnvelope(code, {
+      rng, spool: envelopePool, alpha: names, self: wrapperSelf,
+      seal: { magic: shellState.magic, keys: shellState.keys.map((k) => k.hex) },
+    });
     const decls = [
       `local ${pn("__V9100__")},${pn("__V9101__")},${pn("__V9102__")},${pn("__V9103__")},${pn("__V9105__")}`,
       `local ${names.env},${names.str},${names.byte},${names.lookup},${names.text},${names.alphabet},${names.sub},${names.chr},${names.cat},${names.load},${names.err},${names.len},${names.n},${names.out},${names.src},${names.fn}`,
       envelopePool.render(),
     ].join("\n");
-    // Put the compressed bootstrap inside a method-bearing table. The wrapper
-    // forwards all chunk arguments and return values; it is structural camouflage,
-    // not a trust boundary and does not hide an extractable compressed stage.
-    const wrapperSelf = payload.name();
+    // The visible shell: host key slots, the bootstrap, the `l` payload field
+    // and the P runner, wrapped in a metatable that the body's seal checks.
+    // It forwards all chunk arguments and return values; it is structural
+    // camouflage, not a trust boundary and does not hide an extractable
+    // compressed stage.
+    const outerKeys = shellState.keys.map((k) => `[0x${k.hex}]=${k.ref}`).join(",");
+    if (process.env.EAT_DUMP_SHELL) {
+      require("fs").writeFileSync(process.env.EAT_DUMP_SHELL, decls + "\n" + envBody.join("\n"));
+    }
     code = collapseToSingleLine(fixRefs(
-      `return(setmetatable({Var=function(${wrapperSelf},...)\n` +
-      decls + "\n" + body.join("\n") +
-      `\nend},{})):Var(...)`
+      `return setmetatable({${outerKeys},_ =function(${wrapperSelf},...)\n` +
+      decls + "\n" + envBody.join("\n") +
+      // luaStr, not longString: the payload must stay a long-bracket literal
+      // (the EAT- marker and the extractor key off `=[`/`[[` before it), and
+      // luaStr raises the bracket level until the body cannot close it early.
+      `\nend,l=${luaStr(envelopeBlob)},P=function(${wrapperSelf})return function(...)return ${wrapperSelf}._(${wrapperSelf},...)end end},{M={${shellState.powers}},v=${JSON.stringify(shellState.magic)}}):P()(...)`
     ));
   }
 

@@ -139,10 +139,19 @@ Lua / Luau source
 3. إعادة تجميع الـ loader عبر `loadstring`/`load` (بدون حرف `loadstring`
    حرفيًا في الملف — يُركَّب من أسماء).
 4. **Watermark** (افتراضي مفعّل): سطر تعليق واحد فوق سطر الكود الوحيد —
-   v7: `-- ForgeFuscator v7 | sealed virtual machine` — يُطفأ بـ
+   v7: `-- This file was protected using ForgeFuscator v7 [https://github.com/z-7z/test]`
+   (بنمط Luraph) — يُطفأ بـ
    `--setting watermark:false` أو `FORGEFUSCATOR_WATERMARK=0`.
    validate() يشترط: سطر كود واحد، BRAND موجود، لا version string، لا
    أسماء قوالب متبقية، لا حملات تصريح صغيرة، سلاسل closure ≥4…
+5. **شكل الـ Build** (بنمط Luraph v15.2): الملف المضغوط =
+   `return setmetatable({[0x..]=string.sub, … فتحات مضيف, _=bootstrap,
+   l=[=[EAT- الإطار]=] , P=runner}, {M=جدول القوى 0..2^32, v=magic لكل
+   بناء}):P()(...)` — والـ loader المفكَّك يحمل نفس الغلاف مع الـ canary
+   في `l`. **Shell seal**: قبل فك بايت واحد، يتحقق الـ bootstrap من
+   الهوية (magic + ثوابت M)، وعلامة `l` وطولها بالضبط، ونوع كل فتحة
+   مضيف؛ ومحرّك P في المفكَّك يعيد الفحص بالقيم نفسها — أي بَرْم/قص
+   للغلاف يفشل بنفس الحجر الصامت فحص الإطار.
 
 ---
 

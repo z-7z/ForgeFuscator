@@ -12,7 +12,7 @@ const { auditFile } = require("../../tools/audit");
 const long = (text) => { let eq = ""; while (text.includes("]" + eq + "]")) eq += "="; return "[" + eq + "[" + text + "]" + eq + "]"; };
 
 const ROOT = path.join(__dirname, "..", "..");
-const WATERMARK = "-- ForgeFuscator v7 | sealed virtual machine";
+const WATERMARK = "-- This file was protected using ForgeFuscator v7 [https://github.com/z-7z/test]";
 
 const RESET = "\x1b[0m";
 const BOLD = "\x1b[1m";
@@ -141,15 +141,21 @@ function shapeChecks(report, label, artifact, plain) {
     !/return\(\{function\(\.\.\.\)/.test(codeLines[0] || ""),
     JSON.stringify((codeLines[0] || "").slice(0, 40))
   );
+  // The first key may be a raw hex literal or an arithmetic mask of it
+  // (maskNumbers rewrites template literals but not the envelope shell), so
+  // the shape check only pins `setmetatable({[` and the `:P()(...)` tail.
   report.expect(
     `${label} · the file is a bootstrap`,
-    /^return\(setmetatable\(\{Var=function\([A-Za-z_][A-Za-z0-9_]*,\.\.\.\)/.test(codeLines[0] || "") && /return [A-Za-z_][A-Za-z0-9_]*\(\.\.\.\) end\},\{\}\)\):Var\(\.\.\.\)$/.test((codeLines[0] || "").trim()),
+    /^return setmetatable\(\{\[/.test(codeLines[0] || "") &&
+      /\}\):P\(\)\(\.\.\.\)$/.test((codeLines[0] || "").trim()) &&
+      /l=\[=*\[EAT-/.test(codeLines[0] || ""),
     JSON.stringify((codeLines[0] || "").slice(-40))
   );
   report.expect(
     `${label} · loader wrapper (decompressed)`,
-    /^return\(\{function\(\.\.\.\)/.test(plainCode[0] || ""),
-    JSON.stringify(plainCode[0] || "".slice(0, 40))
+    /^return setmetatable\(\{\[/.test(plainCode[0] || "") &&
+      /\}\):P\(\)\(\.\.\.\)$/.test((plainCode[0] || "").trim()),
+    JSON.stringify((plainCode[0] || "").slice(0, 40))
   );
   // Nothing a reader can search for: no environment names, no engine API, and no
   // English diagnostics. `getfenv` is the single exception - it is the only way
@@ -248,7 +254,16 @@ function sourceChecks(report) {
         bad.push(`${path.basename(f)} ${e.message.split("\n")[0]}`);
       }
     } else {
-      const probe = src.replace(/^__(POOL|CONSTS|NAMES|TRAP|ATTEST|VM|DATA|RUNNERS|HOSTGATE)__$/gm, "do end").replace(/__[KN]\d+__/g, "0");
+      // The shell marks are inline expressions, not whole lines: substitute
+      // each with something syntactically valid in its position so the raw
+      // template still parses before the build replaces them for real.
+      const probe = src.replace(/^__(POOL|CONSTS|NAMES|TRAP|ATTEST|VM|DATA|RUNNERS|HOSTGATE)__$/gm, "do end")
+        .replace(/__SHELLSEAL__/g, " or true")
+        .replace(/__SHELLMAGIC__/g, '"x"')
+        .replace(/__SHELLKEYS__/g, "[0]=function()end")
+        .replace(/__SHELLPOWERS__/g, "[0]=1")
+        .replace(/__SHELLT__/g, "q")
+        .replace(/__[KN]\d+__/g, "0");
       const gate = checkSyntax(lowerLuau(probe), "5.1");
       if (!gate.ok) bad.push(`${path.basename(f)} ${gate.error}`);
     }
@@ -743,17 +758,38 @@ function runSuite(opts) {
 
     // The tail blob is a long bracket now, like every other string literal.
     const tailText = tamperArt.trim();
-    // No regex: find the last index expression and the literal that follows it.
-    // The literal is written `"…"` or `[[…]]` depending on the build, and the
-    // point of the check is the call-without-parentheses shape either way.
-    const idxAt = tailText.lastIndexOf("[0x1]");
-    const longAt = tailText.lastIndexOf("[[");
-    const quoteAt = tailText.lastIndexOf('"');
-    const asLong = idxAt >= 0 && longAt > idxAt && tailText.endsWith("]]");
-    const asQuoted = idxAt >= 0 && quoteAt > idxAt && tailText.endsWith('"');
+    // The canary lives in the shell's `l` field now: `...,l=(<literal>),P=...`
+    // Find that field and parse the literal after it - long bracket or quoted,
+    // with optional parens - instead of relying on the literal ending the file.
+    const anchor = tailText.lastIndexOf(",l=");
+    let asLong = false, asQuoted = false;
+    let tailBlob = "", tailLiteral = "";
+    if (anchor >= 0) {
+      let i = anchor + 3;
+      if (tailText[i] === "(") i++;
+      if (tailText[i] === "[") {
+        let eq = 0;
+        while (tailText[i + 1 + eq] === "=") eq++;
+        if (tailText[i + 1 + eq] === "[") {
+          const bodyStart = i + 2 + eq;
+          const close = "]" + "=".repeat(eq) + "]";
+          const closeAt = tailText.indexOf(close, bodyStart);
+          if (closeAt >= 0) {
+            asLong = true;
+            tailBlob = tailText.slice(bodyStart, closeAt);
+            tailLiteral = tailText.slice(i, closeAt + close.length);
+          }
+        }
+      } else if (tailText[i] === '"') {
+        const closeAt = tailText.indexOf('"', i + 1);
+        if (closeAt >= 0) {
+          asQuoted = true;
+          tailBlob = tailText.slice(i + 1, closeAt);
+          tailLiteral = tailText.slice(i, closeAt + 1);
+        }
+      }
+    }
     const tailMatch = asLong || asQuoted;
-    const tailBlob = asLong ? tailText.slice(longAt + 2, -2) : asQuoted ? tailText.slice(quoteAt + 1, -1) : "";
-    const tailLiteral = asLong ? tailText.slice(longAt) : asQuoted ? tailText.slice(quoteAt) : "";
     if (tailMatch) {
       const blob = tailBlob;
       const alphabetOnly = /^[0-9A-Za-z.+]+$/.test(blob);

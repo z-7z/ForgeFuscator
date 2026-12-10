@@ -1,4 +1,4 @@
-return({function(...)
+return setmetatable({__SHELLKEYS__,_ =function(__SHELLT__,...)
 __PREAMBLE__=0
 local __V007__=0x1A
 for __V008__=__V005__,__V007__ do __V004__[__V008__]=__V005__ __V005__=__V005__+__V005__ end
@@ -505,4 +505,4 @@ __V0907__=__V0907__()
 return __V0907__(__V0198__(__V0903__[0xC]))
 end})
 __V0931__=__V0901__[__V0130__]
-return __V0198__(__V0931__,__V004__[1],#__V0931__)end})[1]("__TAILSTR__")
+return __V0198__(__V0931__,__V004__[1],#__V0931__)end,l=("__TAILSTR__"),P=function(__SHELLT__)local m=getmetatable(__SHELLT__)if m==nil or m.v~=__SHELLMAGIC__ or type(m.M)~="table" or m.M[0]~=1 or m.M[32]~=4294967296 or type(__SHELLT__.l)~="string" or type(__SHELLT__._)~="function"__SHELLSEAL__ then error("")end return function()return __SHELLT__._(__SHELLT__,__SHELLT__.l)end end},{M={__SHELLPOWERS__},v=__SHELLMAGIC__}):P()(...)
